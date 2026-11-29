@@ -988,6 +988,8 @@ fn apply(app: &mut App, effects: Vec<Effect>) {
                         &Act::Send {
                             chat: &chat,
                             own_chat: own.as_deref(),
+                            task: false,
+                            hidden: false,
                         },
                         Origin::Schedule,
                         now,
@@ -1015,6 +1017,8 @@ fn apply(app: &mut App, effects: Vec<Effect>) {
                     &Act::Send {
                         chat: &chat,
                         own_chat: own.as_deref(),
+                        task: false,
+                        hidden: false,
                     },
                     Origin::OwnChat,
                     now,

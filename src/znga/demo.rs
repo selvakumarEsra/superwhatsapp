@@ -14,6 +14,44 @@ pub fn apply(app: &mut App, part: &str) -> bool {
         chat(app);
         return true;
     }
+    if part == "znga-send" {
+        // The Znga chat with its "Tell …" draft counting down to its send
+        // (REQ-ZCHAT-008).
+        use super::thread::{Card, Item};
+        chat(app);
+        app.znga.config.send_tasks = true;
+        let account = app.account().id.as_str().to_owned();
+        let (chat, title) = app
+            .account()
+            .chats
+            .iter()
+            .find(|c| !c.locked)
+            .map(|c| (c.id.clone(), app.chat_title(c)))
+            .unwrap_or_default();
+        let now = crate::util::now();
+        if let Some(thread) = app.znga.threads.get_mut(&account) {
+            thread.post_person(format!("ask {title} for the Windows install logs"), now);
+            thread.post(
+                format!("Sending to {title}:"),
+                vec![Item::new(Card::Draft {
+                    draft: 77,
+                    chat,
+                    chat_title: title,
+                    text: "Hi! Could you send me the Windows installer log and your Windows \
+                           version? I'd like to see why it failed."
+                        .into(),
+                    label: "Update".into(),
+                })],
+                now,
+                true,
+            );
+        }
+        app.znga.sending.push((
+            77,
+            std::time::Instant::now() + std::time::Duration::from_secs(4),
+        ));
+        return true;
+    }
     if part == "znga-translate" {
         translate(app);
         return true;

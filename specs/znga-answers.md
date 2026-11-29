@@ -101,12 +101,14 @@ verifies:
 
 Hovering one of Znga's messages in the Znga chat shows a small row of buttons at its top corner: Copy, Reply and Forward. The row hides when the pointer leaves, and is reachable from the keyboard.
 
+- **Selecting text.** The text of every message in the Znga chat can be selected with the pointer, across lines, headings and list items, and copied with ⌘C or Ctrl+C. This covers Znga's answers, the person's own messages and an answer still being written.
 - **Copy** puts the answer on the clipboard as readable text: no formatting markers, and each citation written as "(chat, date)".
 - **Reply** quotes the answer above the Znga composer. The next question is sent with that answer as its context, and the quote can be dismissed.
 - **Forward** lets the person pick a chat, then opens that chat with the answer's text offered above its composer, as Edit in chat does: Use puts it in the composer. Nothing is sent until the person sends it.
 
 implementations:
   - src/znga/chat_ui.rs:hover_actions
+  - src/znga/chat_ui.rs:selectable
   - src/znga/chat_ui.rs:reply_quote
   - src/znga/chat_ui.rs:forward_picker
   - src/znga/answer.rs:plain
@@ -121,6 +123,8 @@ verifies:
 ## Acceptance
 <!-- id: REQ-ZANS-003.A1 -->
 - Hovering a Znga answer shows Copy, Reply and Forward; moving away hides them; the person's own messages show Copy only.
+<!-- id: REQ-ZANS-003.A5 -->
+- Dragging across part of a Znga answer, over a heading and two list items, selects that text, and ⌘C puts exactly the selected words on the clipboard.
 <!-- id: REQ-ZANS-003.A2 -->
 - Copy of an answer with a heading and a citation gives plain text with the heading's words and "(chat, date)" in place of the citation.
 <!-- id: REQ-ZANS-003.A3 -->

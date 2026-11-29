@@ -58,10 +58,14 @@ pub enum Action<'a> {
     Draft {
         chat: &'a str,
     },
-    /// Send text to a chat. Allowed only for the person's own chat.
+    /// Send text to a chat. Allowed for the person's own chat, and for
+    /// another chat only as a `task` the person gave in the Znga chat
+    /// (REQ-ZCHAT-008). `hidden` is a locked or excluded chat.
     Send {
         chat: &'a str,
         own_chat: Option<&'a str>,
+        task: bool,
+        hidden: bool,
     },
     /// Read the archive beyond what is on screen.
     SearchArchive,
@@ -90,9 +94,10 @@ impl Action<'_> {
         match self {
             Action::Notify => "notification".into(),
             Action::Draft { .. } => "draft".into(),
-            Action::Send { own_chat, chat } if *own_chat == Some(*chat) => {
+            Action::Send { own_chat, chat, .. } if *own_chat == Some(*chat) => {
                 "note to your own chat".into()
             }
+            Action::Send { task: true, .. } => "send a message you asked for".into(),
             Action::Send { .. } => "send to another chat".into(),
             Action::SearchArchive => "search the archive".into(),
             Action::WriteFile { name } => format!("write {name}"),
@@ -135,9 +140,22 @@ pub fn check(action: &Action, origin: Origin) -> Verdict {
     match action {
         Action::Notify => Verdict::allow("notifications only reach you"),
         Action::Draft { .. } => Verdict::allow("drafts wait for your click"),
-        Action::Send { chat, own_chat } => {
+        Action::Send {
+            chat,
+            own_chat,
+            task,
+            hidden,
+        } => {
             if *own_chat != Some(*chat) {
-                Verdict::refuse("Znga only sends to your own chat")
+                if !*task {
+                    Verdict::refuse("Znga only sends to your own chat")
+                } else if *hidden {
+                    Verdict::refuse("Znga never writes to locked or excluded chats")
+                } else if origin == Origin::Person {
+                    Verdict::allow("you asked Znga to send it")
+                } else {
+                    Verdict::refuse("only your own requests make Znga send")
+                }
             } else if origin == Origin::OthersText {
                 Verdict::refuse("others' messages cannot make Znga send")
             } else {
@@ -275,7 +293,9 @@ mod tests {
                 !check(
                     &Action::Send {
                         chat: "mom@s.whatsapp.net",
-                        own_chat: own
+                        own_chat: own,
+                        task: false,
+                        hidden: false,
                     },
                     origin
                 )
@@ -285,7 +305,9 @@ mod tests {
                 check(
                     &Action::Send {
                         chat: "me@s.whatsapp.net",
-                        own_chat: own
+                        own_chat: own,
+                        task: false,
+                        hidden: false,
                     },
                     origin
                 )
@@ -296,7 +318,9 @@ mod tests {
             !check(
                 &Action::Send {
                     chat: "me@s.whatsapp.net",
-                    own_chat: own
+                    own_chat: own,
+                    task: false,
+                    hidden: false,
                 },
                 Origin::OthersText
             )
@@ -307,12 +331,31 @@ mod tests {
             !check(
                 &Action::Send {
                     chat: "x",
-                    own_chat: None
+                    own_chat: None,
+                    task: false,
+                    hidden: false,
                 },
                 Origin::Person
             )
             .allowed
         );
+    }
+
+    #[test]
+    fn only_the_persons_tasks_send_to_others() {
+        let send = |task, hidden| Action::Send {
+            chat: "abu@s.whatsapp.net",
+            own_chat: Some("me@s.whatsapp.net"),
+            task,
+            hidden,
+        };
+        assert!(check(&send(true, false), Origin::Person).allowed);
+        for origin in [Origin::OthersText, Origin::Schedule, Origin::OwnChat] {
+            assert!(!check(&send(true, false), origin).allowed, "{origin:?}");
+        }
+        assert!(!check(&send(true, true), Origin::Person).allowed);
+        assert!(!check(&send(false, false), Origin::Person).allowed);
+        assert_eq!(send(true, false).label(), "send a message you asked for");
     }
 
     #[test]
@@ -336,7 +379,9 @@ mod tests {
         assert!(!audit.check(
             &Action::Send {
                 chat: "a",
-                own_chat: Some("b")
+                own_chat: Some("b"),
+                task: false,
+                hidden: false,
             },
             Origin::Person,
             5

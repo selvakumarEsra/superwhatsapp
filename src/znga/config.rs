@@ -116,6 +116,10 @@ pub fn chat_key(account: &str, chat: &str) -> String {
 pub struct Config {
     /// Master switch. Off until the person turns Znga on.
     pub enabled: bool,
+    /// Send a message the person tasks Znga with in the Znga chat, after a
+    /// few seconds to undo, instead of leaving a draft (REQ-ZCHAT-008).
+    /// Off until the person turns it on.
+    pub send_tasks: bool,
     pub engine: Engine,
     /// Model name; empty uses the engine's default.
     pub model: String,
@@ -235,6 +239,7 @@ impl Default for Config {
             self_chat_since: 0,
             promises: true,
             memory: true,
+            send_tasks: false,
             voice_endpoint: String::new(),
             voice_model: String::new(),
             personas: BTreeMap::new(),

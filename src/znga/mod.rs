@@ -341,6 +341,14 @@ pub struct Znga {
     pub(crate) asked: HashSet<String>,
     /// Chats whose next suggested reply goes to their composer.
     pub(crate) composer_asks: HashSet<String>,
+    /// Chats (by `chat_key`) whose next draft is a task the person gave
+    /// with sending on: it is sent after the moment to undo
+    /// (REQ-ZCHAT-008).
+    pub(crate) tasked: HashSet<String>,
+    /// Task messages waiting out their moment to undo: (draft id, when
+    /// they go). Kept only while the app runs, so a restart never sends
+    /// one (REQ-ZCHAT-008.A5).
+    pub sending: Vec<(u64, std::time::Instant)>,
     pub offer: Option<Offer>,
     /// What the person is writing in the Znga chat (egui).
     pub chat_draft: String,
@@ -432,6 +440,8 @@ impl Znga {
             thread_requested: HashSet::new(),
             asked: HashSet::new(),
             composer_asks: HashSet::new(),
+            tasked: HashSet::new(),
+            sending: Vec::new(),
             offer: None,
             chat_draft: String::new(),
             composer_undo: None,

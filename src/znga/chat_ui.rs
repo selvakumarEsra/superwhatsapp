@@ -202,6 +202,17 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         })
         .collect();
     let writing = chat::writing(app);
+    // Task messages counting down to their send (REQ-ZCHAT-008).
+    let sending: Vec<(u64, u64)> = app
+        .znga
+        .sending
+        .iter()
+        .filter_map(|(id, _)| Some((*id, chat::sending_in(app, *id)?)))
+        .collect();
+    if !sending.is_empty() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(250));
+    }
     let mut clicked: Option<Click> = None;
     let mut ask: Option<&'static str> = None;
     egui::CentralPanel::default()
@@ -217,7 +228,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         ask = empty(ui, &palette);
                     }
                     for entry in &entries {
-                        if let Some(click) = bubble(ui, &palette, entry, width) {
+                        if let Some(click) = bubble(ui, &palette, entry, width, &sending) {
                             clicked = Some(click);
                         }
                         ui.add_space(8.0);
@@ -294,8 +305,21 @@ fn bubble_frame(fill: Color32) -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(10, 7))
 }
 
+/// Lets the text of a Znga chat bubble be selected with the pointer, across
+/// its lines, headings and list items, and copied with ⌘C or Ctrl+C
+/// (REQ-ZANS-003). The app keeps labels unselectable elsewhere.
+fn selectable(ui: &mut Ui) {
+    ui.style_mut().interaction.selectable_labels = true;
+}
+
 /// One message; returns what was clicked in it.
-fn bubble(ui: &mut Ui, palette: &theme::Palette, entry: &Entry, width: f32) -> Option<Click> {
+fn bubble(
+    ui: &mut Ui,
+    palette: &theme::Palette,
+    entry: &Entry,
+    width: f32,
+    sending: &[(u64, u64)],
+) -> Option<Click> {
     let mut clicked = None;
     let max = (width * 0.75).clamp(240.0, 560.0);
     let layout = if entry.from_person {
@@ -312,6 +336,7 @@ fn bubble(ui: &mut Ui, palette: &theme::Palette, entry: &Entry, width: f32) -> O
         bubble_frame(fill)
             .show(ui, |ui| {
                 ui.set_max_width(max);
+                selectable(ui);
                 if entry.unasked {
                     ui.label(
                         RichText::new("✨ Znga noticed")
@@ -337,7 +362,7 @@ fn bubble(ui: &mut Ui, palette: &theme::Palette, entry: &Entry, width: f32) -> O
                     clicked = Some(link);
                 }
                 for (index, item) in entry.items.iter().enumerate() {
-                    if let Some(action) = card(ui, palette, item) {
+                    if let Some(action) = card(ui, palette, item, sending) {
                         clicked = Some(Click::Card(entry.id, index, action));
                     }
                 }
@@ -703,8 +728,29 @@ fn sources(
 }
 
 /// One card with its buttons, or its outcome once acted on (REQ-ZCHAT-003).
-fn card(ui: &mut Ui, palette: &theme::Palette, item: &super::thread::Item) -> Option<&'static str> {
-    let (kind, title, body, meta) = item.card.view();
+/// While a task's message counts down to its send, its card reads
+/// "Sending to … in N s" and offers Undo and Edit (REQ-ZCHAT-008).
+const SENDING_ACTIONS: &[(&str, &str)] = &[("undo", "Undo"), ("edit", "Edit")];
+
+fn card(
+    ui: &mut Ui,
+    palette: &theme::Palette,
+    item: &super::thread::Item,
+    sending: &[(u64, u64)],
+) -> Option<&'static str> {
+    let (kind, mut title, body, meta) = item.card.view();
+    let left = match &item.card {
+        super::thread::Card::Draft {
+            draft, chat_title, ..
+        } if item.outcome.is_none() => sending
+            .iter()
+            .find(|(id, _)| id == draft)
+            .map(|(_, left)| (*left, chat_title.clone())),
+        _ => None,
+    };
+    if let Some((seconds, chat_title)) = &left {
+        title = format!("Sending to {chat_title} in {seconds} s");
+    }
     let mut clicked = None;
     ui.add_space(4.0);
     egui::Frame::new()
@@ -715,9 +761,13 @@ fn card(ui: &mut Ui, palette: &theme::Palette, item: &super::thread::Item) -> Op
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                RichText::new(kind_label(kind))
-                    .font(theme::semibold(11.0))
-                    .color(palette.accent),
+                RichText::new(if left.is_some() {
+                    "SENDING"
+                } else {
+                    kind_label(kind)
+                })
+                .font(theme::semibold(11.0))
+                .color(palette.accent),
             );
             if !title.is_empty() {
                 ui.label(
@@ -751,7 +801,12 @@ fn card(ui: &mut Ui, palette: &theme::Palette, item: &super::thread::Item) -> Op
                 }
                 None => {
                     ui.horizontal_wrapped(|ui| {
-                        for (n, (id, label)) in item.card.actions().iter().enumerate() {
+                        let actions = if left.is_some() {
+                            SENDING_ACTIONS
+                        } else {
+                            item.card.actions()
+                        };
+                        for (n, (id, label)) in actions.iter().enumerate() {
                             let button = if n == 0 {
                                 egui::Button::new(RichText::new(*label).color(palette.on_accent))
                                     .fill(palette.accent)
@@ -791,6 +846,7 @@ fn writing_bubble(ui: &mut Ui, palette: &theme::Palette, partial: &str, width: f
     ui.with_layout(Layout::top_down(Align::Min), |ui| {
         bubble_frame(palette.bubble_in).show(ui, |ui| {
             ui.set_max_width((width * 0.75).clamp(240.0, 560.0));
+            selectable(ui);
             if partial.is_empty() {
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().size(14.0));
@@ -1441,5 +1497,75 @@ mod tests {
         let slot = egui::Rect::from_min_size(pos2(-20.0, 100.0), vec2(28.0, 28.0));
         let (rect, _) = toggle_place(slot, -32.0, bounds, size).unwrap();
         assert_eq!(rect.min.x, 12.0);
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    /// One frame of a Znga answer in a bubble, with `events`; returns what
+    /// was copied to the clipboard, if anything.
+    fn frame(ctx: &egui::Context, events: Vec<egui::Event>) -> Option<String> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                pos2(0.0, 0.0),
+                vec2(600.0, 400.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            let palette = theme::Palette::light();
+            bubble_frame(palette.bubble_in).show(ui, |ui| {
+                ui.set_max_width(500.0);
+                selectable(ui);
+                formatted(
+                    ui,
+                    &palette,
+                    "## Emails\n\n- Ada gave ada@example.com\n- Sam gave sam@example.com",
+                    &[],
+                );
+            });
+        });
+        output.textures_delta.clear();
+        output
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+    }
+
+    #[test]
+    fn dragging_across_an_answer_selects_and_copies_its_text() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        frame(&ctx, Vec::new());
+        let start = pos2(14.0, 12.0);
+        let end = pos2(400.0, 120.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        for step in 1..=10 {
+            let t = step as f32 / 10.0;
+            frame(&ctx, vec![egui::Event::PointerMoved(start.lerp(end, t))]);
+        }
+        frame(&ctx, vec![button(end, false)]);
+        let copied = frame(&ctx, vec![egui::Event::Copy]).expect("the selection is copied");
+        assert!(copied.contains("Emails"), "{copied:?}");
+        assert!(copied.contains("ada@example.com"), "{copied:?}");
+        assert!(copied.contains("sam@example.com"), "{copied:?}");
+        assert!(!copied.contains("##"), "{copied:?}");
     }
 }

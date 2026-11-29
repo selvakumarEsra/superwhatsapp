@@ -20,7 +20,9 @@ and a drafting twin*, not an autonomous bot:
 
 - It acts **for the person, never instead of them** toward other people.
   Everything addressed to a contact is a draft the person approves with a
-  click. WhatsApp bans accounts for automated sending, and friends deserve
+  click. The one exception is opt-in: a message the person tasks Znga with
+  in the Znga chat is sent after a few seconds to undo
+  (specs/znga-chat.md, REQ-ZCHAT-008). WhatsApp bans accounts for automated sending, and friends deserve
   to know a message really came from the person. This keeps every account
   safe while still making the twin feel instant.
 - It is **local-first**: the default engine is a model on this machine
@@ -29,7 +31,8 @@ and a drafting twin*, not an autonomous bot:
 - It is **off until switched on**, and it never sees locked or excluded
   chats.
 
-**Non-goals.** No autonomous sending to other people, no auto-replies,
+**Non-goals.** No sending to other people that the person did not ask
+for, no auto-replies,
 no bulk or scheduled messages, no MCP/bot/API surface for other programs
 (all of which WhatsApp bans accounts for), no hosted Znga backend, no
 storage of message text outside SuperWhatsapp's encrypted archive, and no

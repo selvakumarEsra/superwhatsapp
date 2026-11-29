@@ -688,6 +688,36 @@ fn setup(app: &mut App, ui: &mut Ui) {
     });
 
     card(ui, &palette, |ui| {
+        ui.label(RichText::new("Acting for you").strong());
+        let config = &mut app.znga.config;
+        changed |= ui
+            .checkbox(&mut config.send_tasks, "Send messages I ask Znga to send")
+            .changed();
+        ui.label(
+            RichText::new(if config.send_tasks {
+                "When you write \"ask Abu for the logs\" or \"tell Ada I'll call at 5\" in the \
+                 Znga chat, Znga writes it in your voice and sends it after 5 seconds, with \
+                 Undo. Only what you type to Znga can send; nothing others write ever does, and \
+                 locked or excluded chats are never written to."
+            } else {
+                "Off: what you ask Znga to tell someone is a draft you send with a click."
+            })
+            .small()
+            .color(palette.secondary),
+        );
+        if config.send_tasks {
+            ui.label(
+                RichText::new(
+                    "WhatsApp can ban accounts that send automatically. Znga sends only what \
+                     you ask, one message at a time.",
+                )
+                .small()
+                .color(palette.warning),
+            );
+        }
+    });
+
+    card(ui, &palette, |ui| {
         ui.label(RichText::new("Voice notes").strong());
         let config = &mut app.znga.config;
         egui::Grid::new("znga-voice-grid")

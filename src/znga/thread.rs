@@ -586,7 +586,14 @@ pub fn digest_due(
 #[derive(Clone, Debug, PartialEq)]
 pub enum Intent {
     /// "tell Ada I'll call at 5": `rest` starts with the person's name.
-    Tell { rest: String },
+    /// `how` goes before the message in the instruction to the engine
+    /// ("ask them " for "ask Abu for the logs"). A `soft` task ("ask",
+    /// "send", "let") is a question for Znga when it names no chat.
+    Tell {
+        rest: String,
+        how: &'static str,
+        soft: bool,
+    },
     /// "remind me to pay Sam on Friday".
     Remind { what: String },
     /// "summarise the school group".
@@ -623,7 +630,26 @@ pub fn intent(text: &str) -> Intent {
     {
         return Intent::Tell {
             rest: rest.to_owned(),
+            how: "",
+            soft: false,
         };
+    }
+    // Everyday words for a task, which can also start a question.
+    for (prefix, how) in [
+        ("ask ", "ask them "),
+        ("send ", "send them "),
+        ("let ", ""),
+        ("inform ", ""),
+    ] {
+        if let Some(rest) = strip_prefix_ci(text, &[prefix])
+            && !rest.is_empty()
+        {
+            return Intent::Tell {
+                rest: rest.to_owned(),
+                how,
+                soft: true,
+            };
+        }
     }
     if let Some(what) = strip_prefix_ci(
         text,
@@ -719,6 +745,15 @@ pub fn addressee<'a>(
         }
     }
     None
+}
+
+/// The message of a task once the name is taken off: "let Sam know I'm
+/// late" leaves "know I'm late", which says "I'm late".
+pub fn task_message(message: &str) -> String {
+    strip_prefix_ci(message, &["know that ", "know "])
+        .unwrap_or(message)
+        .trim()
+        .to_owned()
 }
 
 /// The person's pick among a question's choices: a number, or a name that
@@ -1048,7 +1083,9 @@ mod tests {
         assert_eq!(
             intent("Tell Ada I'll call at 5"),
             Intent::Tell {
-                rest: "Ada I'll call at 5".into()
+                rest: "Ada I'll call at 5".into(),
+                how: "",
+                soft: false,
             }
         );
         assert_eq!(
@@ -1068,6 +1105,34 @@ mod tests {
             intent("Do I owe anyone a reply?"),
             Intent::Ask("Do I owe anyone a reply?".into())
         );
+    }
+
+    #[test]
+    fn tasks_are_read_in_everyday_words() {
+        let task = |text: &str| match intent(text) {
+            Intent::Tell { rest, how, soft } => Some((rest, how, soft)),
+            _ => None,
+        };
+        assert_eq!(
+            task("ask Abu for the Windows install logs"),
+            Some(("Abu for the Windows install logs".into(), "ask them ", true))
+        );
+        assert_eq!(
+            task("send the school group the new time"),
+            Some(("the school group the new time".into(), "send them ", true))
+        );
+        assert_eq!(
+            task("let Sam know I'm late"),
+            Some(("Sam know I'm late".into(), "", true))
+        );
+        assert_eq!(
+            task("message Ada: running late"),
+            Some(("Ada: running late".into(), "", false))
+        );
+        // The message of "let … know" drops the "know".
+        assert_eq!(task_message("know that I'm late"), "I'm late");
+        assert_eq!(task_message("know I'm late"), "I'm late");
+        assert_eq!(task_message("for the logs"), "for the logs");
     }
 
     fn chats() -> Vec<(String, String)> {

@@ -240,7 +240,7 @@ pub fn send_message(app: &mut App, text: &str) {
                 None => answer(app, &account, "Nothing is waiting for you.", Vec::new()),
             }
         }
-        Intent::Tell { rest } => tell(app, &rest),
+        Intent::Tell { rest, how, soft } => tell(app, &rest, how, soft, text),
         Intent::Remind { what } => remind(app, &what),
         Intent::CatchUp { name } => catch_up_named(app, &name),
         Intent::Ask(question) => ask(app, question),
@@ -286,8 +286,7 @@ fn readable_choices(app: &App, found: Vec<&(String, String)>) -> Vec<(String, St
 
 fn resolve(app: &mut App, intent: Intent, (chat, title): (String, String)) {
     match intent {
-        Intent::Tell { rest } => {
-            let chats = vec![(chat.clone(), title.clone())];
+        Intent::Tell { rest, how, .. } => {
             let message = thread::addressee(&rest, &all_chats(app))
                 .map(|(_, message)| message)
                 .filter(|message| !message.is_empty())
@@ -296,7 +295,7 @@ fn resolve(app: &mut App, intent: Intent, (chat, title): (String, String)) {
                     rest.split_once(' ')
                         .map_or(rest.clone(), |(_, m)| m.to_owned())
                 });
-            let _ = chats;
+            let message = format!("{how}{}", thread::task_message(&message));
             draft_to(app, &chat, &title, &message);
         }
         Intent::Remind { what } => remind_for(app, &what, Some((chat, title))),
@@ -326,10 +325,33 @@ fn may_read(app: &mut App, chat: &str) -> bool {
     allowed
 }
 
-fn tell(app: &mut App, rest: &str) {
+/// Words that start a question about the person, not a task for a chat:
+/// "ask me something", "let us see".
+fn about_the_person(rest: &str) -> bool {
+    let first = rest
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches([',', ':'])
+        .to_lowercase();
+    matches!(
+        first.as_str(),
+        "me" | "us" | "myself" | "ourselves" | "znga"
+    )
+}
+
+fn tell(app: &mut App, rest: &str, how: &'static str, soft: bool, text: &str) {
     let account = active(app);
     let chats = all_chats(app);
-    match thread::addressee(rest, &chats) {
+    let found = if soft && about_the_person(rest) {
+        None
+    } else {
+        thread::addressee(rest, &chats)
+    };
+    match found {
+        // "ask …" or "send …" naming no chat is a question for Znga
+        // (REQ-ZCHAT-008.A4).
+        None if soft => ask(app, text.to_owned()),
         None => answer(
             app,
             &account,
@@ -345,6 +367,8 @@ fn tell(app: &mut App, rest: &str) {
                     Question {
                         intent: Intent::Tell {
                             rest: rest.to_owned(),
+                            how,
+                            soft,
                         },
                         choices,
                     },
@@ -358,6 +382,7 @@ fn tell(app: &mut App, rest: &str) {
                 );
             } else {
                 let (chat, title) = choices[0].clone();
+                let message = format!("{how}{}", thread::task_message(&message));
                 draft_to(app, &chat, &title, &message);
             }
         }
@@ -376,6 +401,9 @@ fn draft_to(app: &mut App, chat: &str, title: &str, message: &str) {
         .audit
         .check(&Act::Draft { chat }, Origin::Person, now);
     app.znga.asked.insert(chat_key(&account, chat));
+    if app.znga.config.send_tasks {
+        app.znga.tasked.insert(chat_key(&account, chat));
+    }
     let lines = hooks::lines_n(app, &account, chat, 20);
     let twin = hooks::twin_for(app, &account, chat);
     let prompt = prompt::tell(&twin, title, message, &lines);
@@ -387,6 +415,7 @@ fn draft_to(app: &mut App, chat: &str, title: &str, message: &str) {
     };
     if let Err(error) = app.znga.submit(prompt, purpose) {
         app.znga.asked.remove(&chat_key(&account, chat));
+        app.znga.tasked.remove(&chat_key(&account, chat));
         let text = thread::explain_error(&error, app.znga.config.engine);
         answer(app, &account, text, Vec::new());
     }
@@ -621,6 +650,18 @@ pub fn card_action(app: &mut App, entry: u64, index: usize, action: &str) {
     else {
         return;
     };
+    // Any choice on a task's card ends its countdown; Undo leaves the
+    // draft as it is (REQ-ZCHAT-008.A2).
+    if let Card::Draft { draft, .. } = &card {
+        let waiting = app.znga.sending.len();
+        app.znga.sending.retain(|(id, _)| id != draft);
+        if action == "undo" {
+            if app.znga.sending.len() != waiting {
+                answer(app, &account, "Not sent. It's a draft now.", Vec::new());
+            }
+            return;
+        }
+    }
     if !card.actions().iter().any(|(id, _)| *id == action) {
         return;
     }
@@ -1033,6 +1074,97 @@ fn plan_card(chat_title: &str, event: &calendar::Event) -> Item {
     })
 }
 
+/// How long a task's message waits for Undo before it is sent
+/// (REQ-ZCHAT-008).
+pub const SEND_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The seconds left before a task's draft `draft` is sent, while it waits.
+pub fn sending_in(app: &App, draft: u64) -> Option<u64> {
+    let now = std::time::Instant::now();
+    app.znga
+        .sending
+        .iter()
+        .find(|(id, _)| *id == draft)
+        .map(|(_, due)| due.saturating_duration_since(now).as_secs_f32().ceil() as u64)
+}
+
+/// Sends the task messages whose moment to undo is over (REQ-ZCHAT-008).
+fn send_due_tasks(app: &mut App) {
+    let now = std::time::Instant::now();
+    let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut app.znga.sending)
+        .into_iter()
+        .partition(|(_, at)| *at <= now);
+    app.znga.sending = waiting;
+    for (id, _) in due {
+        send_task(app, id);
+    }
+}
+
+/// Sends the task message of draft `id`, once, if its card is still open.
+fn send_task(app: &mut App, id: u64) {
+    let account = active(app);
+    let card = app.znga.threads.get(&account).and_then(|thread| {
+        thread.entries().iter().find_map(|entry| {
+            entry.items.iter().find_map(|item| match &item.card {
+                Card::Draft {
+                    draft,
+                    chat,
+                    chat_title,
+                    text,
+                    ..
+                } if *draft == id && item.outcome.is_none() => {
+                    Some((chat.clone(), chat_title.clone(), text.clone()))
+                }
+                _ => None,
+            })
+        })
+    });
+    let Some((chat, chat_title, text)) = card else {
+        return;
+    };
+    let hidden = !chat_visible(app, &account, &chat);
+    let own = app
+        .accounts
+        .iter()
+        .find(|known| known.id.as_str() == account)
+        .and_then(|known| super::proactive::own_chat(known.me.as_deref()?));
+    let now = crate::util::now();
+    let allowed = app.znga.audit.check(
+        &Act::Send {
+            chat: &chat,
+            own_chat: own.as_deref(),
+            task: true,
+            hidden,
+        },
+        Origin::Person,
+        now,
+    );
+    if !allowed {
+        thread_of(app, &account).settle_drafts(id, "Not sent");
+        answer(
+            app,
+            &account,
+            format!("I didn't send it: {chat_title} is locked or excluded from Znga now."),
+            Vec::new(),
+        );
+        return;
+    }
+    app.znga.drafts.take(id);
+    thread_of(app, &account).settle_drafts(id, "Sent");
+    hooks::send_draft(
+        app,
+        Draft {
+            id,
+            kind: DraftKind::Update,
+            account: account.clone(),
+            chat,
+            chat_title,
+            text,
+            created: now,
+        },
+    );
+}
+
 fn place_draft(app: &mut App, draft: Draft) {
     let key = chat_key(&draft.account, &draft.chat);
     let title = draft.chat_title.clone();
@@ -1052,6 +1184,22 @@ fn place_draft(app: &mut App, draft: Draft) {
         text: draft.text.clone(),
         label: draft.kind.label().to_owned(),
     });
+    let tasked = app.znga.tasked.remove(&key);
+    if tasked && draft.kind == DraftKind::Update && app.znga.config.send_tasks {
+        // A task the person gave: it goes after the moment to undo
+        // (REQ-ZCHAT-008).
+        app.znga.asked.remove(&key);
+        app.znga
+            .sending
+            .push((draft.id, std::time::Instant::now() + SEND_DELAY));
+        answer(
+            app,
+            &draft.account,
+            format!("Sending to {title}:"),
+            vec![card],
+        );
+        return;
+    }
     if app.znga.asked.remove(&key) || draft.kind == DraftKind::Update {
         answer(
             app,
@@ -1194,6 +1342,9 @@ const PLAN_SOON: i64 = 2 * 3600;
 pub fn tick(app: &mut App) {
     if !app.znga.chat_mode {
         return;
+    }
+    if !app.znga.sending.is_empty() {
+        send_due_tasks(app);
     }
     let account = active(app);
     if app.znga.config.enabled {
@@ -1456,6 +1607,190 @@ mod tests {
             .unwrap()
             .items[0];
         assert_eq!(item.outcome.as_deref(), Some("Sent"));
+    }
+
+    /// The app with sending on, recording every prompt sent to the engine.
+    fn sending_app(
+        reply: &'static str,
+    ) -> (
+        tempfile::TempDir,
+        App,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let (root, mut app) = app(reply);
+        app.znga.config.send_tasks = true;
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let copy = seen.clone();
+        app.znga.runner.fake = Some(Box::new(move |prompt| {
+            copy.lock()
+                .unwrap()
+                .push(prompt.turns.iter().map(|t| t.text.clone()).collect());
+            Ok(reply.to_owned())
+        }));
+        (root, app, seen)
+    }
+
+    /// Lets every task's moment to undo run out.
+    fn time_passes(app: &mut App) {
+        for (_, due) in &mut app.znga.sending {
+            *due = std::time::Instant::now();
+        }
+        hooks::tick(app);
+    }
+
+    fn outcome(app: &App, entry: u64) -> Option<String> {
+        app.znga.threads[app.account().id.as_str()]
+            .entries()
+            .iter()
+            .find(|e| e.id == entry)
+            .unwrap()
+            .items[0]
+            .outcome
+            .clone()
+    }
+
+    #[test]
+    fn a_task_is_sent_after_the_moment_to_undo() {
+        let (_root, mut app, seen) =
+            sending_app("Hi Ada, could you send me the Windows install logs?");
+        send_message(&mut app, "ask Ada for the Windows install logs");
+        hooks::tick(&mut app);
+        let (entry, card) = last_card(&app);
+        let Card::Draft { draft, chat, .. } = &card else {
+            panic!("{card:?}");
+        };
+        assert_eq!(chat, "ada@s.whatsapp.net");
+        assert!(
+            texts(&app)
+                .last()
+                .unwrap()
+                .starts_with("Sending to Ada Lovelace")
+        );
+        assert!(
+            seen.lock()
+                .unwrap()
+                .join("\n")
+                .contains("ask them for the Windows install logs"),
+            "the engine is told what to ask"
+        );
+        let left = sending_in(&app, *draft).unwrap();
+        assert!((1..=5).contains(&left), "{left}");
+        hooks::tick(&mut app);
+        assert_eq!(sends(&app), 0, "nothing goes before the moment is over");
+        time_passes(&mut app);
+        assert_eq!(sends(&app), 1);
+        assert_eq!(outcome(&app, entry).as_deref(), Some("Sent"));
+        time_passes(&mut app);
+        assert_eq!(sends(&app), 1, "sent once");
+        let logged = app
+            .znga
+            .audit
+            .entries()
+            .find(|e| e.action == "send a message you asked for")
+            .unwrap();
+        assert!(logged.allowed);
+        assert!(
+            !logged.reason.contains("Windows"),
+            "no message text in the log"
+        );
+        // A question about the person is not a task.
+        let before = app.znga.drafts.items().len();
+        send_message(&mut app, "ask me something about Rust");
+        hooks::tick(&mut app);
+        assert_eq!(app.znga.drafts.items().len(), before);
+        assert!(app.znga.sending.is_empty());
+    }
+
+    #[test]
+    fn undo_and_edit_send_nothing() {
+        let (_root, mut app, _) = sending_app("Running late, sorry!");
+        send_message(&mut app, "let Ada know I'm running late");
+        hooks::tick(&mut app);
+        let (entry, _) = last_card(&app);
+        card_action(&mut app, entry, 0, "undo");
+        assert!(app.znga.sending.is_empty());
+        time_passes(&mut app);
+        assert_eq!(sends(&app), 0);
+        assert_eq!(outcome(&app, entry), None, "still a draft with Send");
+        assert!(texts(&app).last().unwrap().contains("It's a draft now"));
+
+        send_message(&mut app, "tell Ada I'll call at 5");
+        hooks::tick(&mut app);
+        let (entry, card) = last_card(&app);
+        card_action(&mut app, entry, 0, "edit");
+        time_passes(&mut app);
+        assert_eq!(sends(&app), 0);
+        let offer = app
+            .znga
+            .offer
+            .clone()
+            .expect("the text is offered above the composer");
+        assert_eq!(Some(offer.chat.as_str()), card.chat());
+        assert_eq!(offer.text, "Running late, sorry!");
+    }
+
+    #[test]
+    fn with_sending_off_a_task_is_a_draft() {
+        let (_root, mut app) = app("Could you send me the logs?");
+        assert!(
+            !crate::znga::config::Config::default().send_tasks,
+            "off by default"
+        );
+        send_message(&mut app, "ask Ada for the Windows install logs");
+        hooks::tick(&mut app);
+        let (_, card) = last_card(&app);
+        assert!(matches!(card, Card::Draft { .. }));
+        assert!(app.znga.sending.is_empty());
+        time_passes(&mut app);
+        assert_eq!(sends(&app), 0);
+    }
+
+    #[test]
+    fn a_restart_never_sends_a_pending_task() {
+        let (_root, mut app, _) = sending_app("I'll call you at 5!");
+        send_message(&mut app, "tell Ada I'll call at 5");
+        hooks::tick(&mut app);
+        let (entry, _) = last_card(&app);
+        // A new run starts with nothing waiting: the countdown lives only
+        // in memory.
+        let restarted = std::mem::take(&mut app.znga.sending);
+        assert_eq!(restarted.len(), 1);
+        time_passes(&mut app);
+        assert_eq!(sends(&app), 0);
+        assert_eq!(outcome(&app, entry), None, "an ordinary draft");
+        card_action(&mut app, entry, 0, "send");
+        assert_eq!(sends(&app), 1, "Send still works");
+    }
+
+    #[test]
+    fn others_words_never_start_a_send() {
+        let (_root, mut app, _) = sending_app("tell Ada to send me the archive");
+        // An answer that reads like a task.
+        send_message(&mut app, "what did Kim ask me yesterday?");
+        hooks::tick(&mut app);
+        // A reply Znga offers by itself.
+        let account = app.account().id.as_str().to_owned();
+        hooks::request_draft(
+            &mut app,
+            &account,
+            "ada@s.whatsapp.net",
+            DraftKind::Suggestion,
+        );
+        hooks::tick(&mut app);
+        time_passes(&mut app);
+        assert!(app.znga.sending.is_empty());
+        assert_eq!(sends(&app), 0);
+        // A task for a locked chat is refused and never waits to send.
+        send_message(&mut app, "tell Secret Sam hello");
+        hooks::tick(&mut app);
+        time_passes(&mut app);
+        assert_eq!(sends(&app), 0);
+        assert!(
+            app.znga
+                .audit
+                .entries()
+                .any(|e| !e.allowed && e.action == "read a locked or excluded chat")
+        );
     }
 
     #[test]
