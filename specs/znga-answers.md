@@ -39,10 +39,10 @@ implementations:
   - src/znga/prompt.rs:answer_with_hits
   - src/znga/answer.rs:cited
   - src/znga/thread.rs:Entry
-  - src/znga/store.rs:save_thread
   - src/znga/chat.rs:answer_cited
   - src/znga/chat.rs:open_message
   - src/znga/chat_ui.rs:sources
+  - src/znga/store.rs:Db.save_thread
 
 verifies:
   - src/znga/prompt.rs:answers_with_hits_cite_the_archive
@@ -143,7 +143,6 @@ The same toggle is in each such message's menu ("Translate with Znga", then "Sho
 
 implementations:
   - src/znga/translate.rs:foreign
-  - src/znga/translate.rs:inline
   - src/znga/hooks.rs:sync_inline
   - src/znga/hooks.rs:request_translate
   - src/znga/prompt.rs:translate_incoming
@@ -152,6 +151,8 @@ implementations:
   - src/znga/chat_ui.rs:translate_bar
   - src/znga/chat_ui.rs:message_menu
   - src/ui/conversation.rs:rich_body
+  - src/znga/translate.rs:toggle
+  - src/znga/translate.rs:click
 
 verifies:
   - src/znga/translate.rs:other_languages_are_found_and_english_is_not

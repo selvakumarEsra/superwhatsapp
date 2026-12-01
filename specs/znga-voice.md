@@ -145,8 +145,9 @@ When Znga is on, every voice note bubble in a chat Znga may read has a small **T
 
 implementations:
   - src/znga/chat_ui.rs:voice_transcript
-  - src/znga/transcripts.rs:view
   - src/znga/hooks.rs:request_transcript
+  - src/znga/transcripts.rs:offered
+  - src/znga/transcripts.rs:flip_original
 
 verifies:
   - src/znga/chat.rs:transcribe_is_refused_where_znga_may_not_hear

@@ -4,10 +4,15 @@ title: Tauri 2 + Solid.js interface — replacing egui
 owner: selvakumarEsra
 priority: high
 version: 1
+status: superseded
 ---
 
 <!-- id: WEBUI-DOC -->
 # Tauri 2 + Solid.js interface — replacing egui
+
+> **Superseded.** This plan shipped in beta.11–13 and was rolled back in beta.14,
+> which ships the egui interface again. It is kept as history and has no code
+> links; the `web/` and `src-tauri/` code left from it is not shipped.
 
 SuperWhatsapp's interface moves from egui to a Tauri 2 shell with a Solid.js,
 TypeScript and Tailwind front end, built with Vite, the stack OpenTrader
@@ -70,11 +75,6 @@ are deleted. What `src/app.rs` did beyond drawing (applying `Action`s and
 `Event`s to account state, timers, notifications, read receipts) moves to
 a core module, `src/state/`, that the Tauri shell drives.
 
-implementations:
-  - src/state/mod.rs:State
-  - src/state/mod.rs:State.apply
-  - src-tauri/src/main.rs:main
-
 ## Acceptance
 <!-- id: REQ-WEBUI-001.A1 -->
 - `cargo tree -p superwhatsapp` lists no egui, eframe, egui_extras or winit.
@@ -103,11 +103,6 @@ Znga updates). Types are generated from Rust into
 `web/src/bindings.ts` (tauri-specta), so the two sides cannot drift.
 Large lists are sent as windows and changes, not whole on every update.
 
-implementations:
-  - src-tauri/src/commands.rs:dispatch
-  - src-tauri/src/events.rs:Bridge
-  - web/src/bindings.ts:commands
-
 ## Acceptance
 <!-- id: REQ-WEBUI-002.A1 -->
 - Every user action in the interface goes through a generated command;
@@ -133,10 +128,6 @@ custom protocol the core serves from the account's own cache. Tauri's
 capabilities allow only SuperWhatsapp's own commands and the plugins it uses.
 No other program can call the commands. Message text, numbers, keys and
 QR payloads are never logged from either side.
-
-implementations:
-  - src-tauri/tauri.conf.json:app
-  - src-tauri/src/protocol.rs:serve
 
 ## Acceptance
 <!-- id: REQ-WEBUI-003.A1 -->
@@ -186,10 +177,6 @@ comparisons use the demo archive arranged like the capture (same number
 of rows, message kinds and lengths), so text differs but structure does
 not.
 
-implementations:
-  - web/src/styles/tokens.css:root
-  - web/src/App.tsx:App
-
 ## Acceptance
 <!-- id: REQ-WEBUI-004.A1 -->
 - For each captured screen, at the capture's window size and theme, every
@@ -225,12 +212,6 @@ Linking by QR code and by phone-number code, several linked accounts with
 the switcher on our avatar, adding and removing accounts, and the app
 lock screen.
 
-implementations:
-  - web/src/features/login/Login.tsx:Login
-  - web/src/features/accounts/Switcher.tsx:Switcher
-  - web/src/features/LockScreen.tsx:LockScreen
-  - src-tauri/src/lib.rs:unlock
-
 ## Acceptance
 <!-- id: REQ-WEBUI-005.A1 -->
 - A new account links by QR and by pairing code; the QR refreshes as
@@ -261,13 +242,6 @@ under collapsible headings: **Favourites** first, holding the favourite
 chats in the phone's favourites order as one-line rows, then **Chats**,
 holding every other chat with the pinned ones on top. Any filter or search
 shows one ungrouped list.
-
-implementations:
-  - web/src/features/chats/ChatList.tsx:ChatList
-  - web/src/features/chats/ChatRow.tsx:ChatRow
-  - web/src/features/chats/chatMenu.ts:chatMenu
-  - web/src/features/starred/StarredList.tsx:StarredList
-  - src-tauri/src/lib.rs:show_section
 
 ## Acceptance
 <!-- id: REQ-WEBUI-006.A1 -->
@@ -300,10 +274,6 @@ phone. Actions: reply, react, forward (with the Favourites tab), copy,
 star, pin, edit, delete for me and for everyone, message info, select
 several, search in the chat with the date filter, jump to a reply.
 
-implementations:
-  - web/src/features/conversation/Conversation.tsx:Conversation
-  - web/src/features/conversation/Message.tsx:Message
-
 ## Acceptance
 <!-- id: REQ-WEBUI-007.A1 -->
 - The demo archive (every kind above) renders each message kind; a
@@ -328,10 +298,6 @@ documents, camera, contact, poll, event, location), pasting and dropping
 images and files with the attachment preview and captions, the image
 editor, the emoji, GIF and sticker pickers with search, voice recording
 with the recording bar, replies and edits, and drafts kept per chat.
-
-implementations:
-  - web/src/features/composer/Composer.tsx:Composer
-  - web/src/features/picker/Picker.tsx:Picker
 
 ## Acceptance
 <!-- id: REQ-WEBUI-008.A1 -->
@@ -361,11 +327,6 @@ the web view cannot play a format on every platform (for example Opus
 voice notes on WebKitGTK); the core then hands the page a playable stream
 or frames through the media protocol.
 
-implementations:
-  - src-tauri/src/protocol.rs:serve
-  - web/src/features/media/Viewer.tsx:Viewer
-  - web/src/features/media/VoiceNote.tsx:VoiceNote
-
 ## Acceptance
 <!-- id: REQ-WEBUI-009.A1 -->
 - Every sample image, video, GIF, voice note, round video and motion
@@ -389,10 +350,6 @@ for the microphone or camera itself. [needs review] Calls are a work in
 progress upstream; this requirement holds them to today's behaviour, not
 more.
 
-implementations:
-  - web/src/features/calls/CallScreen.tsx:CallScreen
-  - web/src/features/calls/CallsList.tsx:CallsList
-
 ## Acceptance
 <!-- id: REQ-WEBUI-010.A1 -->
 - An incoming call rings, can be answered and declined, and shows the
@@ -409,11 +366,6 @@ encryption), message info, new chat and new group, the Forward dialog
 with All and Favourites tabs (REQ-EXTRAS-015), labels, chat export,
 blocking, polls, locations, broadcast lists, and the keyboard-shortcut
 list.
-
-implementations:
-  - web/src/features/info/InfoPanel.tsx:InfoPanel
-  - web/src/components/Menu.tsx:Confirm
-  - web/src/features/dialogs/Forward.tsx:Forward
 
 ## Acceptance
 <!-- id: REQ-WEBUI-011.A1 -->
@@ -436,15 +388,6 @@ instance; opening `superwhatsapp <number>` and WhatsApp links; the native menu
 on macOS; the custom title bar where SuperWhatsapp draws one today. Updates use
 the Tauri updater against the fork's releases, signed with the fork's
 key.
-
-implementations:
-  - web/src/features/settings/Settings.tsx:Settings
-  - src-tauri/src/lib.rs:set_setting
-  - src-tauri/src/desktop.rs:setup
-  - src-tauri/src/desktop.rs:set_badge
-  - src-tauri/src/lib.rs:set_custom_theme
-  - src-tauri/src/lib.rs:wallpaper_image
-  - src-tauri/src/engine.rs:claim
 
 ## Acceptance
 <!-- id: REQ-WEBUI-012.A1 -->
@@ -471,10 +414,6 @@ edit highlights and Explain). Their contracts (specs/znga.md,
 specs/znga-advanced.md, specs/extras.md) are unchanged; only how they
 are drawn changes.
 
-implementations:
-  - web/src/features/znga/Znga.tsx:Znga
-  - web/src/features/insights/Insights.tsx:Insights
-
 ## Acceptance
 <!-- id: REQ-WEBUI-013.A1 -->
 - Every acceptance criterion of the three fork specs that names the
@@ -490,9 +429,6 @@ Every control has an accessible name and role (ARIA where HTML lacks
 one), the reading order matches the visual order, and every keyboard
 shortcut of the egui build (src/ui/keys.rs) works. Focus is always
 visible when moved by keyboard.
-
-implementations:
-  - web/src/lib/keys.ts:shortcuts
 
 ## Acceptance
 <!-- id: REQ-WEBUI-014.A1 -->
@@ -510,14 +446,6 @@ implementations:
 The existing gettext catalogs (`assets/i18n/`) translate the web
 interface; plural forms and right-to-left languages work as today.
 
-implementations:
-  - web/src/lib/i18n.ts:t
-  - src-tauri/src/engine.rs:Engine.translate
-  - src-tauri/src/lib.rs:set_language
-
-verifies:
-  - src-tauri/src/engine.rs:page_text_follows_the_interface_language
-
 ## Acceptance
 <!-- id: REQ-WEBUI-015.A1 -->
 - Switching the language in Settings changes every string without a
@@ -532,9 +460,6 @@ SuperWhatsapp's reason to exist is speed, so the move carries budgets.
 [needs review] The numbers below are measured on a mid-range laptop with
 an account of 5,000 chats and 500,000 archived messages, in a release
 build.
-
-implementations:
-  - web/src/lib/perf.ts:mark
 
 ## Acceptance
 <!-- id: REQ-WEBUI-016.A1 -->
@@ -564,11 +489,6 @@ new packages only once the other requirements here are met. Until then
 releases carry no "SuperWhatsapp Preview" packages: the new installers stay
 workflow artifacts of the Desktop packages workflow.
 
-implementations:
-  - .github/workflows/release.yml:jobs
-  - .github/workflows/desktop-packages.yml:jobs
-  - src-tauri/tauri.conf.json:bundle
-
 ## Acceptance
 <!-- id: REQ-WEBUI-017.A1 -->
 - The Release workflow attaches the same set of files as for
@@ -596,10 +516,6 @@ screenshotted without an account. Front-end tests (Vitest with Solid
 Testing Library) cover components; end-to-end tests drive the demo build
 (WebdriverIO with tauri-driver) through the main flows. CI runs the core
 tests, front-end tests and end-to-end tests on every push.
-
-implementations:
-  - src/state/demo.rs:populate
-  - web/vitest.config.ts:default
 
 ## Acceptance
 <!-- id: REQ-WEBUI-018.A1 -->

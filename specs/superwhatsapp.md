@@ -28,7 +28,7 @@ Meta; the product says so wherever it introduces itself.
 Window titles, menus, the tray, notifications, dialogs, Settings › About,
 both interfaces, the translations, installers, the app bundle and the
 release files name the product SuperWhatsapp. The program is
-`superwhatsapp`. Nothing a person sees names or links to an earlier project;
+`superwhatsapp` (`src-tauri/tauri.conf.json` names the Tauri shell the same way). Nothing a person sees names or links to an earlier project;
 the only exception is the copyright notice the MIT license requires in
 `LICENSE`, kept while that code remains.
 
@@ -36,7 +36,6 @@ implementations:
   - src/znga/update.rs:CONFIG
   - src/ui/settings.rs:about
   - web/src/features/settings/Settings.tsx:Settings
-  - src-tauri/tauri.conf.json:productName
 
 verifies:
   - src/updates.rs:update_config_is_valid
@@ -82,7 +81,7 @@ verifies:
 <!-- id: REQ-SUPERWA-003 -->
 ## Releases MUST come from the SuperWhatsapp repository
 
-The Release workflow builds from a `v*` tag on `main` of
+The Release workflow (`.github/workflows/release.yml`) builds from a `v*` tag on `main` of
 `selvakumarEsra/superwhatsapp`, names its files `superwhatsapp-<tag>-<target>`
 (and never publishes `superwhatsapp-preview-*` packages), signs
 `checksums.txt` with the fork's update key, and publishes a draft for
@@ -92,7 +91,6 @@ fork's key. Packages for third-party stores (AUR, Homebrew, winget) are not
 published from this repository until they are set up under the new name.
 
 implementations:
-  - .github/workflows/release.yml:jobs
   - native-packages.yaml
   - src/znga/update.rs:REPOSITORY
 
@@ -112,7 +110,7 @@ implementations:
 <!-- id: REQ-SUPERWA-004 -->
 ## The website MUST present SuperWhatsapp as a product
 
-The docs site, published on GitHub Pages from this repository, leads with
+The docs site, published on GitHub Pages from this repository by `.github/workflows/docs.yml`, leads with
 what SuperWhatsapp does for a person (speed, privacy, the proactive AI
 agent), shows it, and covers download, setup, every feature, Znga, privacy,
 settings and files, and the FAQ. Download links point at this
@@ -121,7 +119,6 @@ repository's latest release files.
 implementations:
   - docs/index.md
   - docs/_config.yml
-  - .github/workflows/docs.yml:jobs
 
 ## Acceptance
 <!-- id: REQ-SUPERWA-004.A1 -->
@@ -212,7 +209,7 @@ verifies:
 <!-- id: REQ-SUPERWA-007 -->
 ## Internal names MUST say SuperWhatsapp
 
-The Rust crates are `superwhatsapp` and `superwhatsapp-desktop`, the
+The Rust crates are `superwhatsapp` and `superwhatsapp-desktop` (`Cargo.toml`, `src-tauri/Cargo.toml`), the
 environment variables start with `SUPERWHATSAPP_`, temporary files, the log
 and log targets say superwhatsapp, the Linux Flatpak ID is
 `cc.superwhatsapp.SuperWhatsapp`, and the packaging recipes (Flatpak, Arch,
@@ -230,10 +227,6 @@ numbers; the copyright notice the MIT license requires; and the
 `ZAPFAST_UPDATE_SIGNING_KEY` and `ZAPFAST_GIPHY_KEY` repository secrets,
 which the release workflow accepts after the `SUPERWHATSAPP_` ones until
 they are renamed in GitHub.
-
-implementations:
-  - Cargo.toml:package
-  - src-tauri/Cargo.toml:package
 
 ## Acceptance
 <!-- id: REQ-SUPERWA-007.A1 -->
