@@ -215,6 +215,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     let mut clicked: Option<Click> = None;
     let mut ask: Option<&'static str> = None;
+    // Invite cards edit their invites in place (REQ-ZCAL-003).
+    // Lent to the cards while the chat is drawn, and put back after.
+    let mut open_invites = std::mem::take(&mut app.znga.invites);
+    let book = app.znga.config.emails.clone();
+    let mut invites = Invites {
+        open: &mut open_invites,
+        book: &book,
+        google: !app.znga.config.google_email.is_empty(),
+    };
     egui::CentralPanel::default()
         .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 10)))
         .show(ui, |ui| {
@@ -228,7 +237,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         ask = empty(ui, &palette);
                     }
                     for entry in &entries {
-                        if let Some(click) = bubble(ui, &palette, entry, width, &sending) {
+                        if let Some(click) =
+                            bubble(ui, &palette, entry, width, &sending, &mut invites)
+                        {
                             clicked = Some(click);
                         }
                         ui.add_space(8.0);
@@ -240,6 +251,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     }
                 });
         });
+    // New invites made meanwhile stay; edited ones come back.
+    open_invites.extend(std::mem::take(&mut app.znga.invites));
+    app.znga.invites = open_invites;
     match clicked {
         Some(Click::Card(entry, index, action)) => chat::card_action(app, entry, index, action),
         Some(Click::Open { chat: id, message }) => chat::open_message(app, &id, &message),
@@ -313,12 +327,20 @@ fn selectable(ui: &mut Ui) {
 }
 
 /// One message; returns what was clicked in it.
+/// The invites the Znga chat's cards edit, with what they need.
+struct Invites<'a> {
+    open: &'a mut std::collections::HashMap<u64, super::invite::Invite>,
+    book: &'a super::invite::Book,
+    google: bool,
+}
+
 fn bubble(
     ui: &mut Ui,
     palette: &theme::Palette,
     entry: &Entry,
     width: f32,
     sending: &[(u64, u64)],
+    invites: &mut Invites<'_>,
 ) -> Option<Click> {
     let mut clicked = None;
     let max = (width * 0.75).clamp(240.0, 560.0);
@@ -362,7 +384,15 @@ fn bubble(
                     clicked = Some(link);
                 }
                 for (index, item) in entry.items.iter().enumerate() {
-                    if let Some(action) = card(ui, palette, item, sending) {
+                    let action = match &item.card {
+                        super::thread::Card::Invite { invite, .. }
+                            if item.outcome.is_none() && invites.open.contains_key(invite) =>
+                        {
+                            invite_card(ui, palette, *invite, invites)
+                        }
+                        _ => card(ui, palette, item, sending, invites),
+                    };
+                    if let Some(action) = action {
                         clicked = Some(Click::Card(entry.id, index, action));
                     }
                 }
@@ -737,6 +767,7 @@ fn card(
     palette: &theme::Palette,
     item: &super::thread::Item,
     sending: &[(u64, u64)],
+    invites: &Invites<'_>,
 ) -> Option<&'static str> {
     let (kind, mut title, body, meta) = item.card.view();
     let left = match &item.card {
@@ -800,6 +831,13 @@ fn card(
                             .font(theme::medium(12.5))
                             .color(palette.secondary),
                     );
+                    if let super::thread::Card::Invite { invite, .. } = &item.card
+                        && let Some(super::invite::State::Sent { link, .. }) =
+                            invites.open.get(invite).map(|i| &i.state)
+                        && !link.is_empty()
+                    {
+                        ui.hyperlink_to("Open in Google Calendar", link);
+                    }
                 }
                 None => {
                     ui.horizontal_wrapped(|ui| {
@@ -809,7 +847,12 @@ fn card(
                         } else {
                             item.card.actions()
                         };
-                        for (n, (id, label)) in actions.iter().enumerate() {
+                        let shown = actions.iter().filter(|(id, _)| match *id {
+                            "invite" => invites.google,
+                            "connect" => !invites.google,
+                            _ => true,
+                        });
+                        for (n, (id, label)) in shown.enumerate() {
                             let button = if n == 0 {
                                 egui::Button::new(RichText::new(*label).color(palette.on_accent))
                                     .fill(palette.accent)
@@ -992,6 +1035,7 @@ fn kind_label(kind: &str) -> &'static str {
         "voice" => "VOICE NOTE",
         "promise" => "PROMISE",
         "drift" => "CHECK IN",
+        "invite" => "CALENDAR INVITE",
         _ => "",
     }
 }
@@ -1383,6 +1427,14 @@ pub fn message_menu(
     let Some(text) = super::hooks::readable_text(message) else {
         return;
     };
+    // Any text message in a chat Znga may read (REQ-ZCAL-002.A4).
+    if super::transcripts::view::offered(chat_id)
+        && widgets::menu_item_enabled(ui, palette, None, "📅 Add to Google Calendar", true)
+    {
+        super::invite::menu::click(chat_id, &message.id);
+        ui.ctx().request_repaint();
+        ui.close();
+    }
     let Some(toggle) = inline::toggle(chat_id, &message.id, text) else {
         return;
     };
@@ -1846,4 +1898,236 @@ pub fn voice_transcript(
             }
         },
     );
+}
+
+/// An invite being prepared (REQ-ZCAL-003): its title, time, place and
+/// guests can be changed; a ticked guest without an email is asked for by
+/// name; Send invites waits until every one has one.
+fn invite_card(
+    ui: &mut Ui,
+    palette: &theme::Palette,
+    id: u64,
+    invites: &mut Invites<'_>,
+) -> Option<&'static str> {
+    use super::invite::{Guest, State, valid_email};
+    let zone = jiff::tz::TimeZone::system();
+    let google = invites.google;
+    let book = invites.book;
+    let invite = invites.open.get_mut(&id)?;
+    let mut clicked = None;
+    // Fields look like fields, so it is clear what can be changed.
+    let field_fill = palette.bubble_in;
+    let field = |ui: &mut Ui, text: &mut String, hint: &str, width: f32| {
+        ui.add(
+            egui::TextEdit::singleline(text)
+                .hint_text(hint)
+                .desired_width(width)
+                .background_color(field_fill)
+                .margin(egui::Margin::symmetric(8, 4))
+                .font(theme::regular(13.5)),
+        )
+    };
+    ui.add_space(8.0);
+    egui::Frame::new()
+        .fill(palette.surface)
+        .stroke(egui::Stroke::new(1.0, palette.outline))
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            let full = ui.available_width();
+            ui.label(
+                RichText::new("CALENDAR INVITE")
+                    .font(theme::semibold(11.0))
+                    .color(palette.accent),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut invite.title)
+                    .hint_text("Title")
+                    .desired_width(full)
+                    .background_color(field_fill)
+                    .margin(egui::Margin::symmetric(8, 5))
+                    .font(theme::semibold(14.5)),
+            );
+            egui::Grid::new(("znga-invite", id))
+                .num_columns(2)
+                .spacing(vec2(10.0, 6.0))
+                .show(ui, |ui| {
+                    let label = |ui: &mut Ui, text: &str| {
+                        ui.label(
+                            RichText::new(text)
+                                .font(theme::regular(12.5))
+                                .color(palette.secondary),
+                        );
+                    };
+                    label(ui, "Starts");
+                    ui.horizontal(|ui| {
+                        field(ui, &mut invite.start, "YYYY-MM-DD HH:MM", 140.0);
+                        ui.label(RichText::new("for").color(palette.secondary));
+                        field(ui, &mut invite.minutes, "60", 44.0);
+                        ui.label(RichText::new("min").color(palette.secondary));
+                    });
+                    ui.end_row();
+                    label(ui, "Where");
+                    field(
+                        ui,
+                        &mut invite.place,
+                        "Place or link",
+                        (full - 80.0).max(120.0),
+                    );
+                    ui.end_row();
+                });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Guests")
+                    .font(theme::semibold(13.5))
+                    .color(palette.text),
+            );
+            if invite.guests.is_empty() {
+                ui.label(
+                    RichText::new("Only you. Add people below to invite them.")
+                        .font(theme::regular(12.5))
+                        .color(palette.secondary),
+                );
+            }
+            for guest in &mut invite.guests {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut guest.invited, "");
+                    ui.allocate_ui_with_layout(
+                        vec2(130.0, 22.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_min_width(130.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&guest.name)
+                                        .font(theme::regular(13.5))
+                                        .color(palette.text),
+                                )
+                                .truncate(),
+                            );
+                        },
+                    );
+                    let hint = format!("{}'s email", guest.name);
+                    let wide = (ui.available_width() - 90.0).max(140.0);
+                    if field(ui, &mut guest.email, &hint, wide).changed() {
+                        guest.found_in_chat = false;
+                    }
+                    if guest.found_in_chat {
+                        ui.label(
+                            RichText::new("found in chat")
+                                .font(theme::regular(11.5))
+                                .italics()
+                                .color(palette.secondary),
+                        );
+                    } else if guest.invited && !valid_email(&guest.email) {
+                        ui.label(
+                            RichText::new("needs email")
+                                .font(theme::regular(11.5))
+                                .color(palette.warning),
+                        );
+                    }
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                if !invite.members.is_empty() {
+                    let mut picked = None;
+                    egui::ComboBox::from_id_salt(("znga-invite-add", id))
+                        .selected_text("Add from the group")
+                        .show_ui(ui, |ui| {
+                            for (index, (_, name)) in invite.members.iter().enumerate() {
+                                if ui.selectable_label(false, name).clicked() {
+                                    picked = Some(index);
+                                }
+                            }
+                        });
+                    if let Some(index) = picked {
+                        let (jid, name) = invite.members.remove(index);
+                        let email = book
+                            .get(&super::invite::person_key(&jid))
+                            .cloned()
+                            .unwrap_or_default();
+                        invite.guests.push(Guest {
+                            name,
+                            jid: Some(jid),
+                            email,
+                            found_in_chat: false,
+                            invited: true,
+                        });
+                    }
+                }
+                let typed = field(ui, &mut invite.extra, "Add an email", 180.0);
+                let add = ui.small_button("Add").clicked()
+                    || typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if add && valid_email(&invite.extra) {
+                    let email = std::mem::take(&mut invite.extra).trim().to_lowercase();
+                    invite.guests.push(Guest {
+                        name: email.clone(),
+                        jid: None,
+                        email,
+                        found_in_chat: false,
+                        invited: true,
+                    });
+                }
+            });
+            let missing = invite.missing();
+            let problem = match (&invite.state, invite.event(&zone)) {
+                (State::Failed(reason), _) => Some(reason.clone()),
+                (_, Err(reason)) => Some(reason),
+                _ if !missing.is_empty() => Some(format!(
+                    "Type an email for {} to invite them.",
+                    missing.join(", ")
+                )),
+                _ => None,
+            };
+            if let Some(problem) = problem {
+                ui.label(
+                    RichText::new(problem)
+                        .font(theme::regular(12.5))
+                        .color(palette.warning),
+                );
+            }
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if matches!(invite.state, State::Sending) {
+                    ui.add(egui::Spinner::new().size(14.0));
+                    ui.label(RichText::new("Sending invites…").color(palette.secondary));
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(250));
+                    return;
+                }
+                if google {
+                    let count = invite.invited().len();
+                    let label = match count {
+                        0 => "Add to Google Calendar".to_owned(),
+                        1 => "Send invite".to_owned(),
+                        _ => format!("Send {count} invites"),
+                    };
+                    let ready = invite.ready(&zone);
+                    let button = egui::Button::new(RichText::new(label).color(palette.on_accent))
+                        .fill(palette.accent);
+                    if ui.add_enabled(ready, button).clicked() {
+                        clicked = Some("invite");
+                    }
+                } else {
+                    let button = egui::Button::new(
+                        RichText::new("Connect Google Calendar").color(palette.on_accent),
+                    )
+                    .fill(palette.accent);
+                    if ui.add(button).clicked() {
+                        clicked = Some("connect");
+                    }
+                }
+                for (action, label) in [("ics", "Calendar file"), ("dismiss", "Dismiss")] {
+                    let button =
+                        egui::Button::new(RichText::new(label).color(palette.text)).frame(false);
+                    if ui.add(button).clicked() {
+                        clicked = Some(action);
+                    }
+                }
+            });
+        });
+    clicked
 }

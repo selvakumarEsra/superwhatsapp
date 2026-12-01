@@ -718,6 +718,11 @@ fn setup(app: &mut App, ui: &mut Ui) {
     });
 
     card(ui, &palette, |ui| {
+        ui.label(RichText::new("Google Calendar").strong());
+        changed |= google_calendar(ui, &palette, &mut app.znga.config, &app.waker);
+    });
+
+    card(ui, &palette, |ui| {
         ui.label(RichText::new("Voice notes").strong());
         changed |= voice_setup(
             ui,
@@ -1026,6 +1031,119 @@ fn voice_setup(
                 .color(palette.warning),
             );
         }
+    });
+    changed
+}
+
+/// Google Calendar (REQ-ZCAL-001): the person's own OAuth client, Connect
+/// and Disconnect, and whether plans in chats are offered as invites.
+/// Returns whether the config changed.
+fn google_calendar(
+    ui: &mut egui::Ui,
+    palette: &crate::theme::Palette,
+    config: &mut super::config::Config,
+    waker: &crate::backend::Waker,
+) -> bool {
+    use super::gcal::{self, Connect};
+    let mut changed = false;
+    ui.label(
+        RichText::new(
+            "Plans and appointments in your chats become Google Calendar events, and the \
+             people in the chat are invited by email. Nothing is sent until you press Send \
+             invites.",
+        )
+        .small()
+        .color(palette.secondary),
+    );
+    changed |= ui
+        .checkbox(
+            &mut config.calendar_detect,
+            "Offer calendar invites for plans in chats",
+        )
+        .on_hover_text(
+            "Znga reads a message that names a day and a time, with the few before it, and \
+             offers an invite in the Znga chat.",
+        )
+        .changed();
+    ui.add_space(4.0);
+    if !config.google_email.is_empty() {
+        ui.label(
+            RichText::new(format!("✓ Connected as {}", config.google_email)).color(palette.accent),
+        );
+        if ui.button("Disconnect").clicked() {
+            gcal::disconnect();
+            config.google_email.clear();
+            changed = true;
+        }
+        return changed;
+    }
+    let secret_id = egui::Id::new("znga-google-client-secret");
+    let mut secret: String = ui.data(|d| d.get_temp(secret_id)).unwrap_or_default();
+    egui::Grid::new("znga-google-grid")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Client ID");
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut config.google_client_id)
+                        .hint_text("….apps.googleusercontent.com")
+                        .desired_width(320.0),
+                )
+                .changed();
+            ui.end_row();
+            ui.label("Client secret");
+            ui.add(
+                egui::TextEdit::singleline(&mut secret)
+                    .password(true)
+                    .hint_text("GOCSPX-…")
+                    .desired_width(320.0),
+            );
+            ui.end_row();
+        });
+    ui.data_mut(|d| d.insert_temp(secret_id, secret.clone()));
+    match gcal::connect_state() {
+        Connect::Waiting => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new());
+                ui.label("Finish signing in to Google in your browser…");
+            });
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        state => {
+            if let Connect::Failed(error) = &state {
+                ui.label(RichText::new(error.as_str()).color(palette.warning));
+            }
+            let ready = !config.google_client_id.trim().is_empty() && !secret.trim().is_empty();
+            if ui
+                .add_enabled(ready, egui::Button::new("Connect Google Calendar"))
+                .clicked()
+            {
+                let waker = waker.clone();
+                gcal::connect(
+                    config.google_client_id.trim().to_owned(),
+                    secret.trim().to_owned(),
+                    move || waker.wake(),
+                );
+                ui.data_mut(|d| d.remove::<String>(secret_id));
+            }
+        }
+    }
+    ui.collapsing("How to get a client ID", |ui| {
+        for step in [
+            "1. Open console.cloud.google.com and create a project (any name).",
+            "2. APIs & Services › Library: enable the Google Calendar API.",
+            "3. OAuth consent screen: choose External, fill in the app name and your email, \
+             and add yourself under Test users.",
+            "4. Credentials › Create credentials › OAuth client ID › Desktop app.",
+            "5. Copy its Client ID and Client secret here, then click Connect.",
+        ] {
+            ui.label(RichText::new(step).small());
+        }
+        ui.hyperlink_to(
+            "Open Google Cloud credentials",
+            "https://console.cloud.google.com/apis/credentials",
+        );
     });
     changed
 }

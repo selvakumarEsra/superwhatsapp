@@ -73,6 +73,24 @@ pub enum Card {
         text: String,
         owes_me: bool,
     },
+    /// A Google Calendar invite being prepared (REQ-ZCAL-003). `invite`
+    /// is its id while the app runs; the rest rebuilds it after a restart.
+    #[serde(rename_all = "camelCase")]
+    Invite {
+        invite: u64,
+        chat: String,
+        chat_title: String,
+        title: String,
+        start: i64,
+        end: i64,
+        #[serde(default)]
+        place: String,
+        #[serde(default)]
+        notes: String,
+        /// WhatsApp ids of the guests from the chat.
+        #[serde(default)]
+        guests: Vec<String>,
+    },
     #[serde(rename_all = "camelCase")]
     Drift {
         chat: String,
@@ -171,6 +189,22 @@ impl Card {
                 text.clone(),
                 String::new(),
             ),
+            Card::Invite {
+                chat_title,
+                title,
+                start,
+                place,
+                ..
+            } => (
+                "invite",
+                title.clone(),
+                if place.is_empty() {
+                    card_time(*start)
+                } else {
+                    format!("{}, {place}", card_time(*start))
+                },
+                format!("From {chat_title}"),
+            ),
             Card::Drift {
                 chat_title, reason, ..
             } => ("drift", chat_title.clone(), reason.clone(), String::new()),
@@ -200,6 +234,12 @@ impl Card {
             Card::Voice { .. } => &[("open", "Open chat")],
             Card::Promise { .. } => &[("done", "Done"), ("notPromise", "Not a promise")],
             Card::Drift { .. } => &[("opener", "Draft an opener")],
+            Card::Invite { .. } => &[
+                ("invite", "Send invites"),
+                ("connect", "Connect Google Calendar"),
+                ("ics", "Calendar file"),
+                ("dismiss", "Dismiss"),
+            ],
         }
     }
 
@@ -211,7 +251,8 @@ impl Card {
             | Card::CatchUp { chat, .. }
             | Card::Voice { chat, .. }
             | Card::Promise { chat, .. }
-            | Card::Drift { chat, .. } => Some(chat).filter(|c| !c.is_empty()).map(|c| c.as_str()),
+            | Card::Drift { chat, .. }
+            | Card::Invite { chat, .. } => Some(chat).filter(|c| !c.is_empty()).map(|c| c.as_str()),
             Card::Briefing { .. } | Card::Plan { .. } => None,
         }
     }
@@ -225,6 +266,7 @@ impl Card {
             "done" => "Done",
             "calendar" => "Added to calendar",
             "dismiss" => "Dismissed",
+            "ics" => "Opened as a calendar file",
             "notPromise" => "Not a promise",
             "summarise" => "Summarising…",
             "opener" => "Drafting an opener…",
@@ -557,6 +599,20 @@ impl Thread {
 
     /// Settles every open card for `chat` of the given shape, e.g. a
     /// draft sent from somewhere else.
+    /// Settles the card of invite `invite` (REQ-ZCAL-004).
+    pub fn settle_invite(&mut self, invite: u64, outcome: &str) {
+        for entry in &mut self.entries {
+            for item in &mut entry.items {
+                if item.outcome.is_none()
+                    && matches!(&item.card, Card::Invite { invite: i, .. } if *i == invite)
+                {
+                    item.outcome = Some(outcome.to_owned());
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
     pub fn settle_drafts(&mut self, draft: u64, outcome: &str) {
         for entry in &mut self.entries {
             for item in &mut entry.items {

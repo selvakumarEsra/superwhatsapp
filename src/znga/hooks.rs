@@ -107,6 +107,23 @@ pub fn observe_incoming(app: &mut App, chat_id: &str, message: &Message) {
             super::chat::voice_note(app, &note);
         }
     }
+    // A message naming a day and a time may be an appointment: Znga reads
+    // it, with the messages before it, and offers an invite
+    // (REQ-ZCAL-002). At most once per chat every 10 minutes.
+    if app.znga.config.calendar_detect
+        && !muted
+        && super::invite::looks_like_appointment(&text)
+        && app
+            .znga
+            .plan_checked
+            .get(chat_id)
+            .is_none_or(|at| at.elapsed() > PLAN_CHECK_GAP)
+    {
+        app.znga
+            .plan_checked
+            .insert(chat_id.to_owned(), std::time::Instant::now());
+        request_appointment(app, chat_id, &message.id, false);
+    }
     let mentions_me = {
         let me: Vec<&str> = [app.account().me.as_deref(), app.account().me_lid.as_deref()]
             .into_iter()
@@ -263,6 +280,10 @@ pub(super) fn your_name(app: &App, account: &str) -> String {
         .find(|known| known.id.as_str() == account)
         .and_then(|known| known.me_name.clone())
         .unwrap_or_default()
+}
+
+pub(super) fn chat_title_of(app: &App, account: &str, chat: &str) -> String {
+    title_of(app, account, chat)
 }
 
 fn title_of(app: &App, account: &str, chat: &str) -> String {
@@ -1476,6 +1497,7 @@ pub fn tick(app: &mut App) {
     super::chat::tick(app);
     sync_inline(app);
     drive_transcripts(app);
+    drive_invites(app);
     app.znga.save_if_dirty(&app.files);
     if !app.znga.config.enabled {
         return;
@@ -1916,5 +1938,179 @@ fn start_hearing(app: &mut App, key: &(String, String)) {
             });
         }
         _ => {}
+    }
+}
+
+/// How long a chat waits before Znga reads it again for an appointment by
+/// itself (REQ-ZCAL-002).
+const PLAN_CHECK_GAP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Reads a message and the few before it for an appointment (REQ-ZCAL-002).
+/// `asked` is the person's menu click; otherwise Znga noticed it.
+pub fn request_appointment(app: &mut App, chat: &str, message: &str, asked: bool) {
+    let account = app.account().id.as_str().to_owned();
+    let hidden = !super::chat::tools_for(app, chat);
+    let origin = if asked {
+        Origin::Person
+    } else {
+        Origin::OthersText
+    };
+    let now = crate::util::now();
+    if !app.znga.audit.check(&Act::FindPlan { hidden }, origin, now) {
+        if asked {
+            app.znga.set_status("Znga may not read that chat.", true);
+        }
+        return;
+    }
+    let (lines, at) = {
+        let conversation = app
+            .accounts
+            .iter()
+            .find(|known| known.id.as_str() == account)
+            .and_then(|known| known.conversations.get(chat))
+            .or_else(|| app.conversations.get(chat));
+        let Some(conversation) = conversation else {
+            return;
+        };
+        let Some(end) = conversation.messages.iter().position(|m| m.id == message) else {
+            return;
+        };
+        let at = conversation.messages[end].timestamp;
+        let lines: Vec<Line> = conversation.messages[end.saturating_sub(7)..=end]
+            .iter()
+            .filter(|m| !matches!(m.content, Content::Call { .. }))
+            .map(|m| Line {
+                speaker: app.display_name_or(&m.sender, m.sender_name.as_deref()),
+                text: app.message_text(m),
+                from_me: m.from_me,
+            })
+            .collect();
+        (lines, at)
+    };
+    let chat_title = title_of(app, &account, chat);
+    // Relative days ("tomorrow") count from when it was said.
+    let prompt = prompt::events(&chat_title, &lines, at.max(1));
+    let purpose = Purpose::Appointment {
+        account,
+        chat: chat.to_owned(),
+        chat_title,
+        message: message.to_owned(),
+        asked,
+    };
+    match app.znga.submit(prompt, purpose) {
+        Ok(()) if asked => app.znga.set_status("Znga is reading the plan…", false),
+        Ok(()) => {}
+        Err(error) if asked => app.znga.set_status(error, true),
+        Err(_) => {}
+    }
+}
+
+/// Send invites (REQ-ZCAL-004): creates the event in Google Calendar,
+/// which emails the guests. Only the person's click gets here.
+pub fn send_invite(app: &mut App, id: u64) {
+    use super::invite::State;
+    let zone = jiff::tz::TimeZone::system();
+    let Some(invite) = app.znga.invites.get(&id).cloned() else {
+        return;
+    };
+    let fail = |app: &mut App, reason: String| {
+        if let Some(invite) = app.znga.invites.get_mut(&id) {
+            invite.state = State::Failed(reason);
+        }
+    };
+    let event = match invite.event(&zone) {
+        Ok(event) => event,
+        Err(reason) => return fail(app, reason),
+    };
+    let missing = invite.missing();
+    if !missing.is_empty() {
+        return fail(app, format!("Type an email for {}.", missing.join(", ")));
+    }
+    let client_id = app.znga.config.google_client_id.trim().to_owned();
+    if app.znga.config.google_email.is_empty() || client_id.is_empty() {
+        return fail(
+            app,
+            "Connect Google Calendar in Settings › Znga first.".into(),
+        );
+    }
+    let attendees: Vec<super::gcal::Attendee> = invite
+        .invited()
+        .into_iter()
+        .map(|g| super::gcal::Attendee {
+            name: g.name.clone(),
+            email: g.email.trim().to_owned(),
+        })
+        .collect();
+    if !app.znga.audit.check(
+        &Act::Invite {
+            guests: attendees.len(),
+        },
+        Origin::Person,
+        crate::util::now(),
+    ) {
+        return fail(app, "Not allowed.".into());
+    }
+    if let Some(invite) = app.znga.invites.get_mut(&id) {
+        invite.state = State::Sending;
+    }
+    let body = super::gcal::event_body(&event, &attendees, &zone);
+    let sender = app.znga.invite_results.0.clone();
+    let waker = app.waker.clone();
+    std::thread::Builder::new()
+        .name("znga-invite".into())
+        .spawn(move || {
+            let result = super::gcal::insert_event(&client_id, &body);
+            let _ = sender.send((id, result));
+            waker.wake();
+        })
+        .ok();
+}
+
+/// Google's answers to invites, the menu's requests and the sign-in's end.
+pub fn drive_invites(app: &mut App) {
+    use super::invite::{State, person_key, valid_email};
+    while let Ok((id, result)) = app.znga.invite_results.1.try_recv() {
+        let Some(invite) = app.znga.invites.get_mut(&id) else {
+            continue;
+        };
+        match result {
+            Ok(link) => {
+                let guests: Vec<(String, String)> = invite
+                    .guests
+                    .iter()
+                    .filter(|g| g.invited && valid_email(&g.email))
+                    .filter_map(|g| {
+                        Some((person_key(g.jid.as_ref()?), g.email.trim().to_lowercase()))
+                    })
+                    .collect();
+                let count = invite.invited().len();
+                invite.state = State::Sent { link, count };
+                let account = invite.account.clone();
+                // Remembered for the next invite (REQ-ZCAL-003.A4).
+                for (person, email) in guests {
+                    app.znga.config.emails.insert(person, email);
+                }
+                app.znga.mark_dirty();
+                let outcome = match count {
+                    0 => "Added to Google Calendar".to_owned(),
+                    1 => "Added to Google Calendar, 1 person invited".to_owned(),
+                    n => format!("Added to Google Calendar, {n} people invited"),
+                };
+                if let Some(thread) = app.znga.threads.get_mut(&account) {
+                    thread.settle_invite(id, &outcome);
+                }
+            }
+            Err(error) => invite.state = State::Failed(error),
+        }
+    }
+    for (chat, message) in super::invite::menu::take() {
+        super::chat::open_thread(app);
+        let title = title_of(app, app.account().id.as_str(), &chat);
+        super::chat::asked_note(app, format!("Add the plan in {title} to Google Calendar"));
+        request_appointment(app, &chat, &message, true);
+    }
+    if let Some(super::gcal::Connect::Done(email)) = super::gcal::take_finished() {
+        app.znga.config.google_email = email;
+        app.znga.mark_dirty();
     }
 }

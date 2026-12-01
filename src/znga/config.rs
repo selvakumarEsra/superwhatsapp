@@ -165,6 +165,17 @@ pub struct Config {
     pub voice_endpoint: String,
     /// Transcription model; empty uses `whisper-1`.
     pub voice_model: String,
+    /// The person's own Google OAuth client for Google Calendar
+    /// (REQ-ZCAL-001); its secret is in the keychain.
+    pub google_client_id: String,
+    /// The Google account Calendar is connected as, for display.
+    pub google_email: String,
+    /// Offer invites for messages that look like appointments
+    /// (REQ-ZCAL-002.A3).
+    pub calendar_detect: bool,
+    /// Emails the person confirmed for invites, by person
+    /// (REQ-ZCAL-003.A4).
+    pub emails: super::invite::Book,
     /// Per linked account (by account id): how Znga sounds and behaves
     /// there (REQ-ZNGA-025).
     pub personas: BTreeMap<String, Persona>,
@@ -242,6 +253,10 @@ impl Default for Config {
             send_tasks: false,
             voice_endpoint: String::new(),
             voice_model: String::new(),
+            google_client_id: String::new(),
+            google_email: String::new(),
+            calendar_detect: true,
+            emails: BTreeMap::new(),
             personas: BTreeMap::new(),
             digests: false,
             digest_morning: "08:00".into(),

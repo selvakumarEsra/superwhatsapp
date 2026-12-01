@@ -138,6 +138,57 @@ pub fn forget(engine: Engine) {
     let _ = engine;
 }
 
+/// Other secrets Znga keeps in the OS keyring under its own names, such
+/// as the Google Calendar sign-in (REQ-ZCAL-001.A3). Tests keep them in
+/// memory instead.
+pub fn store_secret(name: &str, value: &str) -> Result<(), String> {
+    #[cfg(not(test))]
+    {
+        let entry = platform_store()
+            .and_then(|store| store.build(SERVICE, name, None).ok())
+            .ok_or("The system keychain is not available.")?;
+        entry
+            .set_password(value)
+            .map_err(|_| "The system keychain refused to save it.".to_owned())
+    }
+    #[cfg(test)]
+    {
+        TEST_SECRETS.with(|s| s.borrow_mut().insert(name.to_owned(), value.to_owned()));
+        Ok(())
+    }
+}
+
+pub fn secret(name: &str) -> Option<String> {
+    #[cfg(not(test))]
+    {
+        platform_store()?
+            .build(SERVICE, name, None)
+            .ok()?
+            .get_password()
+            .ok()
+            .filter(|value| !value.is_empty())
+    }
+    #[cfg(test)]
+    {
+        TEST_SECRETS.with(|s| s.borrow().get(name).cloned())
+    }
+}
+
+pub fn forget_secret(name: &str) {
+    #[cfg(not(test))]
+    if let Some(entry) = platform_store().and_then(|store| store.build(SERVICE, name, None).ok()) {
+        let _ = entry.delete_credential();
+    }
+    #[cfg(test)]
+    TEST_SECRETS.with(|s| s.borrow_mut().remove(name));
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SECRETS: std::cell::RefCell<std::collections::HashMap<String, String>> =
+        Default::default();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -114,6 +114,11 @@ pub fn answer_cited(
 }
 
 /// A line saying what the person asked for, written as theirs.
+/// The person's request as a line of theirs in the Znga chat.
+pub(super) fn asked_note(app: &mut App, text: impl Into<String>) {
+    asked_line(app, text);
+}
+
 fn asked_line(app: &mut App, text: impl Into<String>) {
     let account = active(app);
     let now = crate::util::now();
@@ -760,6 +765,33 @@ pub fn card_action(app: &mut App, entry: u64, index: usize, action: &str) {
                 }
             }
         }
+        (Card::Invite { invite, .. }, "invite") => {
+            let id = ensure_invite(app, &account, &card).unwrap_or(*invite);
+            hooks::send_invite(app, id);
+            // The card settles when Google answers (REQ-ZCAL-004.A3).
+            outcome = None;
+        }
+        (Card::Invite { .. }, "ics") => {
+            let event = ensure_invite(app, &account, &card)
+                .and_then(|id| app.znga.invites.get(&id))
+                .and_then(|invite| invite.event(&jiff::tz::TimeZone::system()).ok());
+            match event {
+                Some(event) => {
+                    if !hooks::write_event(app, &event, &format!("{now}-{entry}-{index}")) {
+                        outcome = Some("Not allowed".into());
+                    }
+                }
+                None => outcome = None,
+            }
+        }
+        (Card::Invite { .. }, "connect") => {
+            app.actions
+                .push(crate::model::Action::Open(crate::model::Page::Settings));
+            outcome = None;
+        }
+        (Card::Invite { invite, .. }, "dismiss") => {
+            app.znga.invites.remove(invite);
+        }
         (Card::Plan { title, start, .. }, "dismiss") => {
             app.znga
                 .events
@@ -923,6 +955,17 @@ pub fn after(app: &mut App, purpose: &Purpose, result: &Result<String, String>, 
         place_draft(app, draft);
     }
     let account = active(app);
+    if let Purpose::Appointment {
+        account: on,
+        chat,
+        chat_title,
+        message,
+        asked,
+    } = purpose
+    {
+        appointment_answered(app, on, chat, chat_title, message, *asked, result);
+        return;
+    }
     match (purpose, result) {
         (Purpose::Briefing { proactive: true }, Ok(text)) => unasked(
             app,
@@ -991,6 +1034,26 @@ pub fn after(app: &mut App, purpose: &Purpose, result: &Result<String, String>, 
                 .filter(|e| e.chat_title == *chat_title)
                 .map(|e| plan_card(&e.chat_title, &e.event))
                 .collect();
+            // Connected to Google, a plan is an invite (REQ-ZCAL-002).
+            let cards = if app.znga.config.google_email.is_empty() {
+                cards
+            } else {
+                let events: Vec<calendar::Event> = app
+                    .znga
+                    .events
+                    .iter()
+                    .filter(|e| e.chat_title == *chat_title)
+                    .map(|e| e.event.clone())
+                    .collect();
+                let chat = match purpose {
+                    Purpose::Events { chat, .. } => chat.clone(),
+                    _ => String::new(),
+                };
+                events
+                    .iter()
+                    .map(|event| invite_item(app, on, &chat, None, event))
+                    .collect()
+            };
             let text = if cards.is_empty() {
                 format!("No plans with a date found in {chat_title}.")
             } else {
@@ -1064,6 +1127,235 @@ fn asked_purpose(app: &App, purpose: &Purpose) -> bool {
         | Purpose::Briefing { proactive: false } => true,
         _ => false,
     }
+}
+
+/// What the engine found in a message (REQ-ZCAL-002): an invite card
+/// for each appointment. A menu request with none says so; one Znga made
+/// by itself stays quiet.
+fn appointment_answered(
+    app: &mut App,
+    account: &str,
+    chat: &str,
+    chat_title: &str,
+    message: &str,
+    asked: bool,
+    result: &Result<String, String>,
+) {
+    let events = match result {
+        Ok(text) => calendar::parse_events(text, &jiff::tz::TimeZone::system()),
+        Err(error) => {
+            if asked {
+                let text = thread::explain_error(error, app.znga.config.engine);
+                answer(app, account, text, Vec::new());
+            }
+            return;
+        }
+    };
+    if events.is_empty() {
+        if asked {
+            answer(
+                app,
+                account,
+                format!("I couldn't find a day and time in that message from {chat_title}."),
+                Vec::new(),
+            );
+        }
+        return;
+    }
+    let items: Vec<Item> = events
+        .iter()
+        .take(3)
+        .map(|event| invite_item(app, account, chat, Some(message), event))
+        .collect();
+    let missing: Vec<String> = items
+        .iter()
+        .filter_map(|item| match &item.card {
+            Card::Invite { invite, .. } => app.znga.invites.get(invite),
+            _ => None,
+        })
+        .flat_map(|invite| invite.missing().into_iter().map(str::to_owned))
+        .collect();
+    let mut line = format!("A plan in {chat_title}. Want to put it in Google Calendar?");
+    if app.znga.config.google_email.is_empty() {
+        line = format!(
+            "A plan in {chat_title}. Connect Google Calendar in Settings › Znga to send \
+             invites, or open it as a calendar file."
+        );
+    }
+    if !missing.is_empty() {
+        line.push_str(&format!(
+            " I don't have an email for {}. Type it on the card.",
+            missing.join(", ")
+        ));
+    }
+    if asked {
+        answer(app, account, line, items);
+    } else {
+        unasked(app, account, Kind::Reminder, line, items);
+    }
+}
+
+/// A new invite for `event` from `chat`, with its guests and their emails
+/// (REQ-ZCAL-003), as a card.
+fn invite_item(
+    app: &mut App,
+    account: &str,
+    chat: &str,
+    message: Option<&str>,
+    event: &calendar::Event,
+) -> Item {
+    let (group, sender, mentioned) = {
+        let found = app
+            .accounts
+            .iter()
+            .find(|known| known.id.as_str() == account)
+            .and_then(|known| known.conversations.get(chat))
+            .and_then(|c| match message {
+                Some(id) => c.messages.iter().find(|m| m.id == id),
+                None => None,
+            });
+        let group = app
+            .account()
+            .chats
+            .iter()
+            .find(|c| c.id == chat)
+            .is_some_and(|c| c.is_group());
+        (
+            group,
+            found.filter(|m| !m.from_me).map(|m| m.sender.clone()),
+            found
+                .map(|m| m.mentions.iter().map(|r| r.id.clone()).collect::<Vec<_>>())
+                .unwrap_or_default(),
+        )
+    };
+    let me: Vec<String> = [app.account().me.clone(), app.account().me_lid.clone()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let guests = super::invite::guests_for(group, chat, sender.as_deref(), &mentioned, &me);
+    let chat_title = hooks::chat_title_of(app, account, chat);
+    let card = Card::Invite {
+        invite: 0,
+        chat: chat.to_owned(),
+        chat_title,
+        title: event.title.clone(),
+        start: event.start,
+        end: event.end,
+        place: event.place.clone(),
+        notes: event.notes.clone(),
+        guests,
+    };
+    let id = build_invite(app, account, &card);
+    let mut card = card;
+    if let Card::Invite { invite, .. } = &mut card {
+        *invite = id;
+    }
+    Item::new(card)
+}
+
+/// The invite behind a card, rebuilt from the card after a restart.
+fn ensure_invite(app: &mut App, account: &str, card: &Card) -> Option<u64> {
+    let Card::Invite { invite, .. } = card else {
+        return None;
+    };
+    if app.znga.invites.contains_key(invite) {
+        return Some(*invite);
+    }
+    let id = build_invite(app, account, card);
+    // Later clicks on this card find the rebuilt one under its old id.
+    if let Some(mut rebuilt) = app.znga.invites.remove(&id) {
+        rebuilt.id = *invite;
+        app.znga.invites.insert(*invite, rebuilt);
+    }
+    Some(*invite)
+}
+
+/// Makes an invite from a card's fields: each guest's name and email
+/// (REQ-ZCAL-003.A2), and the group's other members to add.
+fn build_invite(app: &mut App, account: &str, card: &Card) -> u64 {
+    let Card::Invite {
+        chat,
+        chat_title,
+        title,
+        start,
+        end,
+        place,
+        notes,
+        guests,
+        ..
+    } = card
+    else {
+        return 0;
+    };
+    let zone = jiff::tz::TimeZone::system();
+    let event = calendar::Event {
+        title: title.clone(),
+        start: *start,
+        end: *end,
+        place: place.clone(),
+        notes: notes.clone(),
+    };
+    let mut invite = super::invite::Invite::new(&event, &zone);
+    invite.account = account.to_owned();
+    invite.chat = chat.clone();
+    invite.chat_title = chat_title.clone();
+    let texts_of = |app: &App, jid: &str| -> Vec<String> {
+        let key = super::invite::person_key(jid);
+        app.accounts
+            .iter()
+            .find(|known| known.id.as_str() == account)
+            .and_then(|known| known.conversations.get(chat))
+            .map(|c| {
+                c.messages
+                    .iter()
+                    .filter(|m| !m.from_me && super::invite::person_key(&m.sender) == key)
+                    .map(|m| app.message_text(m))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    for jid in guests {
+        let texts = texts_of(app, jid);
+        let (email, found_in_chat) = super::invite::email_for(
+            &app.znga.config.emails,
+            jid,
+            texts.iter().map(String::as_str),
+        );
+        invite.guests.push(super::invite::Guest {
+            name: app.display_name_or(jid, None),
+            jid: Some(jid.clone()),
+            email,
+            found_in_chat,
+            invited: true,
+        });
+    }
+    let members: Vec<String> = app
+        .account()
+        .chats
+        .iter()
+        .find(|c| c.id == *chat)
+        .filter(|c| c.is_group())
+        .map(|c| c.participants.clone())
+        .unwrap_or_default();
+    let me: Vec<String> = [app.account().me.clone(), app.account().me_lid.clone()]
+        .into_iter()
+        .flatten()
+        .map(|m| super::invite::person_key(&m))
+        .collect();
+    invite.members = members
+        .iter()
+        .filter(|jid| !me.contains(&super::invite::person_key(jid)))
+        .filter(|jid| {
+            !guests
+                .iter()
+                .any(|g| super::invite::person_key(g) == super::invite::person_key(jid))
+        })
+        .map(|jid| (jid.clone(), app.display_name_or(jid, None)))
+        .collect();
+    app.znga.next_invite += 1;
+    invite.id = app.znga.next_invite;
+    app.znga.invites.insert(invite.id, invite);
+    app.znga.next_invite
 }
 
 fn plan_card(chat_title: &str, event: &calendar::Event) -> Item {
@@ -2132,6 +2424,106 @@ mod tests {
         app.znga.offer = None;
         forward(&mut app, "locked@s.whatsapp.net", "x");
         assert!(app.znga.offer.is_none());
+    }
+
+    /// An appointment in an incoming message becomes an invite card with
+    /// the contact as guest and the email they wrote (REQ-ZCAL-002,
+    /// REQ-ZCAL-003); Send invites waits for Google (REQ-ZCAL-004).
+    #[test]
+    fn an_appointment_in_a_chat_becomes_an_invite_for_the_contact() {
+        let (_root, mut app) = app(
+            r#"[{"title":"Coffee with Ada","start":"2026-12-05T17:00","end":null,"place":"Harbour House","notes":null}]"#,
+        );
+        let chat = "ada@s.whatsapp.net";
+        let mut email = incoming(chat, "my email is ada.l@example.com", 10);
+        email.sender = chat.to_owned();
+        let mut plan = incoming(chat, "Can we meet tomorrow at 5pm?", 20);
+        plan.sender = chat.to_owned();
+        app.conversations
+            .entry(chat.to_owned())
+            .or_default()
+            .messages = vec![email, plan.clone()];
+        hooks::observe_incoming(&mut app, chat, &plan);
+        hooks::tick(&mut app);
+        hooks::tick(&mut app);
+        let (_, card) = last_card(&app);
+        let Card::Invite {
+            invite,
+            title,
+            guests,
+            ..
+        } = card
+        else {
+            panic!("expected an invite card, got {card:?}");
+        };
+        assert_eq!(title, "Coffee with Ada");
+        assert_eq!(guests, vec![chat.to_owned()]);
+        let made = &app.znga.invites[&invite];
+        assert_eq!(made.guests.len(), 1);
+        assert_eq!(made.guests[0].email, "ada.l@example.com");
+        assert!(made.guests[0].found_in_chat);
+        assert_eq!(made.place, "Harbour House");
+        // Not read again for a while.
+        let cards = app.znga.invites.len();
+        hooks::observe_incoming(&mut app, chat, &plan);
+        hooks::tick(&mut app);
+        assert_eq!(app.znga.invites.len(), cards);
+        // Without Google connected nothing is sent.
+        hooks::send_invite(&mut app, invite);
+        assert!(matches!(
+            &app.znga.invites[&invite].state,
+            crate::znga::invite::State::Failed(reason) if reason.contains("Connect Google Calendar")
+        ));
+        assert!(
+            !app.znga
+                .audit
+                .entries()
+                .any(|e| e.action.starts_with("calendar invite"))
+        );
+    }
+
+    /// A guest without an email is asked for by name, and Send waits
+    /// (REQ-ZCAL-003.A3); locked chats are never read (REQ-ZCAL-002.A2).
+    #[test]
+    fn a_missing_email_is_asked_for_and_locked_chats_are_never_read() {
+        let (_root, mut app) = app(
+            r#"[{"title":"Dinner","start":"2026-12-06T19:30","end":null,"place":null,"notes":null}]"#,
+        );
+        app.znga.config.google_email = "me@example.com".into();
+        app.znga.config.google_client_id = "id".into();
+        let chat = "sam1@s.whatsapp.net";
+        let mut plan = incoming(chat, "dinner on saturday at 7.30pm?", 20);
+        plan.sender = chat.to_owned();
+        app.conversations
+            .entry(chat.to_owned())
+            .or_default()
+            .messages = vec![plan.clone()];
+        hooks::observe_incoming(&mut app, chat, &plan);
+        hooks::tick(&mut app);
+        hooks::tick(&mut app);
+        let last = texts(&app).last().cloned().unwrap();
+        assert!(last.contains("I don't have an email for Sam Lee"), "{last}");
+        let (_, card) = last_card(&app);
+        let Card::Invite { invite, .. } = card else {
+            panic!("expected an invite card");
+        };
+        let zone = jiff::tz::TimeZone::system();
+        assert!(!app.znga.invites[&invite].ready(&zone));
+        app.znga.invites.get_mut(&invite).unwrap().guests[0].email = "sam@example.com".into();
+        assert!(app.znga.invites[&invite].ready(&zone));
+
+        let locked = "locked@s.whatsapp.net";
+        let secret = incoming(locked, "meet tomorrow at 5pm", 30);
+        app.conversations
+            .entry(locked.to_owned())
+            .or_default()
+            .messages = vec![secret.clone()];
+        let before = app.znga.invites.len();
+        hooks::observe_incoming(&mut app, locked, &secret);
+        hooks::request_appointment(&mut app, locked, &secret.id, true);
+        hooks::tick(&mut app);
+        hooks::tick(&mut app);
+        assert_eq!(app.znga.invites.len(), before);
     }
 
     fn incoming(chat: &str, text: &str, at: i64) -> crate::model::Message {

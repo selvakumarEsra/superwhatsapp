@@ -94,6 +94,16 @@ pub enum Action<'a> {
         hidden: bool,
         local: bool,
     },
+    /// Read a message, with the few before it, for an appointment
+    /// (REQ-ZCAL-002). Only shows the person a card.
+    FindPlan {
+        hidden: bool,
+    },
+    /// Create a Google Calendar event that emails `guests` people
+    /// (REQ-ZCAL-004.A2).
+    Invite {
+        guests: usize,
+    },
 }
 
 impl Action<'_> {
@@ -120,6 +130,11 @@ impl Action<'_> {
                 "hear a voice note in a locked or excluded chat".into()
             }
             Action::Hear { .. } => "voice note in English".into(),
+            Action::FindPlan { hidden: true } => {
+                "look for a plan in a locked or excluded chat".into()
+            }
+            Action::FindPlan { .. } => "look for a plan".into(),
+            Action::Invite { guests } => format!("calendar invite to {guests} people"),
         }
     }
 }
@@ -194,6 +209,19 @@ pub fn check(action: &Action, origin: Origin) -> Verdict {
             Origin::Person | Origin::OwnChat => Verdict::allow("you asked for it"),
             _ if *local => Verdict::allow("heard on this computer for your notices"),
             _ => Verdict::refuse("cloud transcription runs only when you ask"),
+        },
+        Action::FindPlan { hidden: true } => {
+            Verdict::refuse("Znga never reads locked or excluded chats")
+        }
+        Action::FindPlan { hidden: false } => match origin {
+            Origin::Person | Origin::OwnChat => Verdict::allow("you asked for it"),
+            // Others' messages only lead to a card the person decides on.
+            Origin::OthersText => Verdict::allow("only offers you an invite"),
+            Origin::Schedule => Verdict::refuse("tools run only when you ask"),
+        },
+        Action::Invite { .. } => match origin {
+            Origin::Person => Verdict::allow("you pressed Send invites"),
+            _ => Verdict::refuse("only you can send calendar invites"),
         },
         Action::Read { hidden: false }
         | Action::SearchArchive
@@ -441,6 +469,19 @@ mod tests {
         assert!(!check(&open, Origin::OthersText).allowed);
         assert!(!check(&hidden, Origin::Person).allowed);
         assert_eq!(open.label(), "translate messages");
+    }
+
+    #[test]
+    fn only_the_person_sends_invites_and_plans_are_never_read_in_hidden_chats() {
+        let invite = Action::Invite { guests: 2 };
+        assert!(check(&invite, Origin::Person).allowed);
+        assert!(!check(&invite, Origin::OthersText).allowed);
+        assert!(!check(&invite, Origin::OwnChat).allowed);
+        assert!(!check(&invite, Origin::Schedule).allowed);
+        assert_eq!(invite.label(), "calendar invite to 2 people");
+        let open = Action::FindPlan { hidden: false };
+        assert!(check(&open, Origin::OthersText).allowed);
+        assert!(!check(&Action::FindPlan { hidden: true }, Origin::Person).allowed);
     }
 
     #[test]

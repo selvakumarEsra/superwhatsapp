@@ -52,6 +52,10 @@ pub fn apply(app: &mut App, part: &str) -> bool {
         ));
         return true;
     }
+    if part == "znga-invite" {
+        invite(app);
+        return true;
+    }
     if part == "znga-voice" {
         voice(app);
         return true;
@@ -416,4 +420,87 @@ fn voice(app: &mut App) {
             download_asked: false,
         },
     );
+}
+
+/// The Znga chat with a calendar invite from a group plan: one guest's
+/// email found in the chat, one still needed (`--demo-page znga-invite`,
+/// REQ-ZCAL-003).
+fn invite(app: &mut App) {
+    use super::invite::{Guest, Invite};
+    use super::thread::{Card, Item, Kind};
+    chat(app);
+    app.znga.config.google_email = "you@example.com".into();
+    let account = app.account().id.as_str().to_owned();
+    let (chat, title) = app
+        .account()
+        .chats
+        .iter()
+        .find(|c| !c.locked && c.is_group())
+        .or_else(|| app.account().chats.iter().find(|c| !c.locked))
+        .map(|c| (c.id.clone(), app.chat_title(c)))
+        .unwrap_or_default();
+    let zone = jiff::tz::TimeZone::system();
+    let start = jiff::Zoned::now()
+        .date()
+        .tomorrow()
+        .ok()
+        .and_then(|d| d.at(17, 0, 0, 0).to_zoned(zone.clone()).ok())
+        .map(|z| z.timestamp().as_second())
+        .unwrap_or_default();
+    let event = super::calendar::Event {
+        title: "Rust meetup planning".into(),
+        start,
+        end: start + 5400,
+        place: "Harbour House, Kreuzberg".into(),
+        notes: String::new(),
+    };
+    let mut made = Invite::new(&event, &zone);
+    made.id = 1;
+    made.account = account.clone();
+    made.chat = chat.clone();
+    made.chat_title = title.clone();
+    made.guests = vec![
+        Guest {
+            name: "Ada Lovelace".into(),
+            jid: Some("ada@s.whatsapp.net".into()),
+            email: "ada.l@example.com".into(),
+            found_in_chat: true,
+            invited: true,
+        },
+        Guest {
+            name: "Mira".into(),
+            jid: Some("mira@s.whatsapp.net".into()),
+            email: String::new(),
+            found_in_chat: false,
+            invited: true,
+        },
+    ];
+    made.members = vec![("tom@s.whatsapp.net".into(), "Tom".into())];
+    app.znga.invites.insert(1, made);
+    app.znga.next_invite = 1;
+    let now = crate::util::now();
+    if let Some(thread) = app.znga.threads.get_mut(&account) {
+        thread.unasked(
+            Kind::Reminder,
+            format!(
+                "A plan in {title}. Want to put it in Google Calendar? I don't have an email \
+                 for Mira. Type it on the card."
+            ),
+            vec![Item::new(Card::Invite {
+                invite: 1,
+                chat,
+                chat_title: title,
+                title: event.title.clone(),
+                start: event.start,
+                end: event.end,
+                place: event.place.clone(),
+                notes: String::new(),
+                guests: vec!["ada@s.whatsapp.net".into(), "mira@s.whatsapp.net".into()],
+            })],
+            now,
+            false,
+            false,
+        );
+        thread.unread = 0;
+    }
 }

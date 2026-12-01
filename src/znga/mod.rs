@@ -32,7 +32,9 @@ pub mod config;
 #[cfg(any(test, feature = "demo"))]
 pub mod demo;
 pub mod drafts;
+pub mod gcal;
 pub mod hooks;
+pub mod invite;
 pub mod keys;
 pub mod memory;
 pub mod privacy;
@@ -113,6 +115,15 @@ pub enum Purpose {
     },
     Voice {
         note: u64,
+    },
+    /// An appointment in a message, for an invite (REQ-ZCAL-002). `asked`
+    /// is the person's menu click; otherwise Znga noticed it.
+    Appointment {
+        account: String,
+        chat: String,
+        chat_title: String,
+        message: String,
+        asked: bool,
     },
     /// A voice note's words in English (REQ-ZVOICE-002).
     Transcript {
@@ -210,6 +221,9 @@ pub struct FoundEvent {
     pub chat_title: String,
     pub event: calendar::Event,
 }
+
+/// Google's answer to an invite: (invite id, event link or error).
+pub type InviteSent = (u64, Result<String, String>);
 
 /// A transcription finished on its thread: (voice note id, transcript).
 pub type Transcribed = (u64, Result<String, String>);
@@ -323,6 +337,17 @@ pub struct Znga {
     pub transcripts: transcripts::Transcripts,
     /// Whisper's model folder (REQ-ZVOICE-001).
     pub whisper_dir: PathBuf,
+    /// Calendar invites being prepared, by id (REQ-ZCAL-003).
+    pub invites: HashMap<u64, invite::Invite>,
+    pub(crate) next_invite: u64,
+    /// What Google answered for an invite: (invite, link or error).
+    pub(crate) invite_results: (
+        std::sync::mpsc::Sender<InviteSent>,
+        std::sync::mpsc::Receiver<InviteSent>,
+    ),
+    /// When each chat was last read for an appointment by itself
+    /// (REQ-ZCAL-002).
+    pub(crate) plan_checked: HashMap<String, Instant>,
     pub rhythms: Vec<coach::Rhythm>,
     /// Edit explanations by kept-copy key; not saved (REQ-ZNGA-026.A3).
     pub explanations: HashMap<String, Result<String, String>>,
@@ -438,6 +463,10 @@ impl Znga {
             voice_results: std::sync::mpsc::channel(),
             transcripts: transcripts::Transcripts::default(),
             whisper_dir: config_dir.join("whisper"),
+            invites: HashMap::new(),
+            next_invite: 0,
+            invite_results: std::sync::mpsc::channel(),
+            plan_checked: HashMap::new(),
             rhythms: Vec::new(),
             explanations: HashMap::new(),
             ask_account: None,
@@ -953,6 +982,10 @@ impl Znga {
                 log::debug!("znga: an automatic request failed");
                 self.set_status(error, true);
             }
+            // Invite cards are made in `chat::after`, which reaches the
+            // app; an appointment Znga looked for by itself fails quietly.
+            (Purpose::Appointment { .. }, Ok(_))
+            | (Purpose::Appointment { asked: false, .. }, Err(_)) => {}
             (_, Err(error)) => self.set_status(error, true),
         }
         effects
