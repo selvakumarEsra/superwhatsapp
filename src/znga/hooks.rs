@@ -78,7 +78,32 @@ pub fn observe_incoming(app: &mut App, chat_id: &str, message: &Message) {
             .iter()
             .find(|n| n.message == message.id && n.chat == chat_id)
             .cloned();
-        if let Some(note) = added {
+        // Heard by itself on this computer, its notice comes with its
+        // English text (REQ-ZVOICE-003); otherwise long ones offer
+        // Summarise as before.
+        let hearing = !muted
+            && app.znga.config.voice_endpoint().is_empty()
+            && super::whisper::status(&app.znga.whisper_dir) == super::whisper::Status::Ready
+            && app.znga.audit.check(
+                &Act::Hear {
+                    hidden: false,
+                    local: true,
+                },
+                Origin::OthersText,
+                crate::util::now(),
+            );
+        if hearing {
+            app.znga.transcripts.want(
+                (chat_id.to_owned(), message.id.clone()),
+                &account,
+                &sender_name,
+                Some(super::transcripts::Notice {
+                    chat_title: chat_title.clone(),
+                    sender: sender_name.clone(),
+                    seconds: *seconds,
+                }),
+            );
+        } else if let Some(note) = added {
             super::chat::voice_note(app, &note);
         }
     }
@@ -781,8 +806,19 @@ pub fn request_voice(app: &mut App, note: u64) {
         set(app, VoiceState::Failed(reason.into()));
         return;
     }
+    // Already in English for a notice or a bubble (REQ-ZVOICE-002.A4).
+    if let Some(english) = app
+        .znga
+        .transcripts
+        .english(&entry.chat, &entry.message)
+        .map(str::to_owned)
+    {
+        voice_transcribed(app, note, Ok(english));
+        return;
+    }
     let endpoint = app.znga.config.voice_endpoint();
-    if !super::voice::is_local(&endpoint) && !app.znga.config.cloud_consent {
+    let local = app.znga.config.voice_is_local();
+    if !local && !app.znga.config.cloud_consent {
         set(
             app,
             VoiceState::Failed(
@@ -813,17 +849,19 @@ pub fn request_voice(app: &mut App, note: u64) {
     }
     set(app, VoiceState::Working);
     let model = app.znga.config.voice_model();
-    let key = if super::voice::is_local(&endpoint) {
+    let key = if local {
         None
     } else {
         super::keys::resolve_key(super::config::Engine::OpenAi)
     };
     let sender = app.znga.voice_results.0.clone();
     let waker = app.waker.clone();
+    let dir = app.znga.whisper_dir.clone();
     std::thread::Builder::new()
         .name("znga-voice".into())
         .spawn(move || {
-            let result = super::voice::transcribe(&endpoint, &model, key.as_deref(), &path, &mime);
+            let result = super::voice::hear(&dir, &endpoint, &model, key.as_deref(), &path, &mime)
+                .map(|heard| heard.text);
             let _ = sender.send((note, result));
             waker.wake();
         })
@@ -1437,6 +1475,7 @@ pub fn tick(app: &mut App) {
     }
     super::chat::tick(app);
     sync_inline(app);
+    drive_transcripts(app);
     app.znga.save_if_dirty(&app.files);
     if !app.znga.config.enabled {
         return;
@@ -1666,5 +1705,216 @@ pub fn sync_inline(app: &mut App) {
                 app.znga.set_status(text, true);
             }
         }
+    }
+}
+
+/// The bubble's Transcribe (REQ-ZVOICE-005): hears a voice note in the open
+/// chat when the person asks.
+pub fn request_transcript(app: &mut App, chat: &str, message: &str) {
+    let hidden = !super::chat::tools_for(app, chat);
+    let local = app.znga.config.voice_is_local();
+    let key = (chat.to_owned(), message.to_owned());
+    let refuse = |app: &mut App, reason: &str| {
+        app.znga.transcripts.want(key.clone(), "", "", None);
+        app.znga
+            .transcripts
+            .set(&key, super::transcripts::Stage::Failed(reason.to_owned()));
+    };
+    if let Some(reason) = app.znga.blocked() {
+        refuse(app, reason);
+        return;
+    }
+    if !local && !app.znga.config.cloud_consent {
+        refuse(
+            app,
+            "Confirm in Settings › Znga that the transcription service may receive voice notes.",
+        );
+        return;
+    }
+    if !app.znga.audit.check(
+        &Act::Hear { hidden, local },
+        Origin::Person,
+        crate::util::now(),
+    ) {
+        return;
+    }
+    let account = app.account().id.as_str().to_owned();
+    let sender = app
+        .conversations
+        .get(chat)
+        .and_then(|c| c.messages.iter().find(|m| m.id == message))
+        .map(|m| {
+            if m.from_me {
+                "You".to_owned()
+            } else {
+                app.display_name_or(&m.sender, m.sender_name.as_deref())
+            }
+        })
+        .unwrap_or_default();
+    app.znga.transcripts.want(key, &account, &sender, None);
+}
+
+/// Moves voice notes along: asks for their audio, hears them, has them
+/// translated, posts their notices and keeps the bubbles in step
+/// (specs/znga-voice.md). Once a frame.
+pub fn drive_transcripts(app: &mut App) {
+    use super::transcripts::{Stage, needs_english, shown, view};
+    while let Ok((key, result)) = app.znga.transcripts.results.1.try_recv() {
+        let stage = match result {
+            Err(error) => Stage::Failed(error),
+            Ok(heard) if !needs_english(&heard) => Stage::Done {
+                english: heard.text,
+                original: None,
+                untranslated: None,
+            },
+            Ok(heard) => {
+                let sender = app
+                    .znga
+                    .transcripts
+                    .entries
+                    .get(&key)
+                    .map(|entry| entry.sender.clone())
+                    .unwrap_or_default();
+                let prompt = prompt::translate_incoming(&[(sender, heard.text.clone())], "English");
+                let purpose = Purpose::Transcript {
+                    chat: key.0.clone(),
+                    message: key.1.clone(),
+                };
+                match app.znga.submit(prompt, purpose) {
+                    Ok(()) => Stage::Translating(heard),
+                    Err(error) => Stage::Done {
+                        english: heard.text,
+                        original: None,
+                        untranslated: Some(error),
+                    },
+                }
+            }
+        };
+        app.znga.transcripts.set(&key, stage);
+    }
+    for key in app.znga.transcripts.waiting() {
+        start_hearing(app, &key);
+    }
+    for (key, account, notice, english, original) in app.znga.transcripts.due() {
+        super::chat::voice_heard(
+            app,
+            &account,
+            &key.0,
+            &key.1,
+            notice,
+            Ok((english, original)),
+        );
+    }
+    for (key, account, notice, reason) in app.znga.transcripts.failed_notices() {
+        super::chat::voice_heard(app, &account, &key.0, &key.1, notice, Err(reason));
+    }
+    // The open chat's bubbles.
+    let readable = app
+        .open_chat
+        .clone()
+        .filter(|chat| app.znga.config.enabled && super::chat::tools_for(app, chat));
+    for (chat, message) in view::take_clicks() {
+        if readable.as_deref() == Some(chat.as_str()) {
+            request_transcript(app, &chat, &message);
+        }
+    }
+    let mut shown_now = HashMap::new();
+    if let Some(chat) = &readable {
+        for (key, entry) in &app.znga.transcripts.entries {
+            if &key.0 == chat {
+                shown_now.insert(key.clone(), shown(&entry.stage));
+            }
+        }
+    }
+    view::set(readable, shown_now);
+}
+
+/// A waiting voice note: heard once its audio is here; its download is
+/// asked for when it is not (REQ-ZVOICE-003).
+fn start_hearing(app: &mut App, key: &(String, String)) {
+    use super::transcripts::{DOWNLOAD_WAIT, Stage};
+    let Some(entry) = app.znga.transcripts.entries.get(key).cloned() else {
+        return;
+    };
+    let active = app.account().id.as_str() == entry.account || entry.account.is_empty();
+    let media = if active {
+        app.conversations.get(&key.0)
+    } else {
+        app.accounts
+            .iter()
+            .find(|known| known.id.as_str() == entry.account)
+            .and_then(|known| known.conversations.get(&key.0))
+    }
+    .and_then(|conversation| conversation.messages.iter().find(|m| m.id == key.1))
+    .and_then(|message| message.content.media().cloned());
+    let local = app.znga.config.voice_endpoint().is_empty();
+    if local {
+        let status = super::whisper::status(&app.znga.whisper_dir);
+        if let Some(reason) = super::whisper::not_ready(&status) {
+            app.znga.transcripts.set(key, Stage::Failed(reason.into()));
+            return;
+        }
+    }
+    match media {
+        Some(media) if media.path.is_some() => {
+            let path = media.path.clone().unwrap_or_default();
+            app.znga.transcripts.set(key, Stage::Hearing);
+            let endpoint = app.znga.config.voice_endpoint();
+            let model = app.znga.config.voice_model();
+            let api_key = if app.znga.config.voice_is_local() {
+                None
+            } else {
+                super::keys::resolve_key(super::config::Engine::OpenAi)
+            };
+            let dir = app.znga.whisper_dir.clone();
+            let sender = app.znga.transcripts.results.0.clone();
+            let waker = app.waker.clone();
+            let key = key.clone();
+            std::thread::Builder::new()
+                .name("znga-hear".into())
+                .spawn(move || {
+                    let result = super::voice::hear(
+                        &dir,
+                        &endpoint,
+                        &model,
+                        api_key.as_deref(),
+                        &path,
+                        &media.mime,
+                    );
+                    let _ = sender.send((key, result));
+                    waker.wake();
+                })
+                .ok();
+        }
+        Some(media) if matches!(media.state, crate::model::MediaState::Failed(_)) => {
+            app.znga.transcripts.set(
+                key,
+                Stage::Failed("The voice note could not be downloaded.".into()),
+            );
+        }
+        _ if entry.since.elapsed() > DOWNLOAD_WAIT => {
+            app.znga.transcripts.set(
+                key,
+                Stage::Failed(
+                    "The voice note's audio did not arrive. Open the chat and play it.".into(),
+                ),
+            );
+        }
+        Some(media)
+            if active
+                && !entry.download_asked
+                && matches!(media.state, crate::model::MediaState::Idle) =>
+        {
+            if let Some(entry) = app.znga.transcripts.entries.get_mut(key) {
+                entry.download_asked = true;
+            }
+            app.actions.push(Action::Download {
+                manual: false,
+                card: None,
+                chat: key.0.clone(),
+                message: key.1.clone(),
+            });
+        }
+        _ => {}
     }
 }

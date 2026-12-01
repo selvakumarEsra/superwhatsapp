@@ -343,13 +343,16 @@ impl Config {
         }
     }
 
+    /// The transcription endpoint the person set; empty means Whisper on
+    /// this computer (REQ-ZVOICE-001).
     pub fn voice_endpoint(&self) -> String {
-        let endpoint = self.voice_endpoint.trim();
-        if endpoint.is_empty() {
-            super::voice::DEFAULT_ENDPOINT.to_owned()
-        } else {
-            endpoint.to_owned()
-        }
+        self.voice_endpoint.trim().to_owned()
+    }
+
+    /// Whether voice notes are heard on this computer.
+    pub fn voice_is_local(&self) -> bool {
+        let endpoint = self.voice_endpoint();
+        endpoint.is_empty() || super::voice::is_local(&endpoint)
     }
 
     pub fn voice_model(&self) -> String {

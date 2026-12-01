@@ -46,11 +46,13 @@ pub mod sentinel;
 pub mod store;
 pub mod style;
 pub mod thread;
+pub mod transcripts;
 pub mod translate;
 pub mod triage;
 pub mod ui;
 pub mod update;
 pub mod voice;
+pub mod whisper;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -111,6 +113,11 @@ pub enum Purpose {
     },
     Voice {
         note: u64,
+    },
+    /// A voice note's words in English (REQ-ZVOICE-002).
+    Transcript {
+        chat: String,
+        message: String,
     },
     /// A morning or evening digest in the Znga chat (REQ-ZCHAT-005).
     Digest {
@@ -311,6 +318,11 @@ pub struct Znga {
         std::sync::mpsc::Sender<Transcribed>,
         std::sync::mpsc::Receiver<Transcribed>,
     ),
+    /// Voice notes in English, shared by notices and bubbles
+    /// (specs/znga-voice.md).
+    pub transcripts: transcripts::Transcripts,
+    /// Whisper's model folder (REQ-ZVOICE-001).
+    pub whisper_dir: PathBuf,
     pub rhythms: Vec<coach::Rhythm>,
     /// Edit explanations by kept-copy key; not saved (REQ-ZNGA-026.A3).
     pub explanations: HashMap<String, Result<String, String>>,
@@ -424,6 +436,8 @@ impl Znga {
             voice_notes: Vec::new(),
             next_voice: 0,
             voice_results: std::sync::mpsc::channel(),
+            transcripts: transcripts::Transcripts::default(),
+            whisper_dir: config_dir.join("whisper"),
             rhythms: Vec::new(),
             explanations: HashMap::new(),
             ask_account: None,
@@ -460,6 +474,54 @@ impl Znga {
         self.next_ask += 1;
         self.asking.insert(self.next_ask, asking);
         self.next_ask
+    }
+
+    /// Znga's English for a voice note came back (REQ-ZVOICE-002.A2, A3).
+    fn transcript_translated(
+        &mut self,
+        chat: String,
+        message: String,
+        answer: Result<String, String>,
+    ) {
+        let key = (chat, message);
+        let Some(entry) = self.transcripts.entries.get(&key) else {
+            return;
+        };
+        let transcripts::Stage::Translating(heard) = &entry.stage else {
+            return;
+        };
+        let language = heard
+            .language
+            .as_deref()
+            .map(transcripts::language_name)
+            .or_else(|| translate::language_of(&heard.text).map(str::to_owned))
+            .unwrap_or_else(|| "another language".to_owned());
+        let english = answer.map(|text| {
+            translate::parse(&text, 1)
+                .into_iter()
+                .next()
+                .flatten()
+                .unwrap_or_else(|| text.trim().to_owned())
+        });
+        let stage = match english {
+            Ok(english) if !english.trim().is_empty() => transcripts::Stage::Done {
+                english,
+                original: Some((heard.text.clone(), language)),
+                untranslated: None,
+            },
+            // The original words, with why they are not in English.
+            Ok(_) => transcripts::Stage::Done {
+                english: heard.text.clone(),
+                original: None,
+                untranslated: Some("Znga's translation came back empty.".into()),
+            },
+            Err(error) => transcripts::Stage::Done {
+                english: heard.text.clone(),
+                original: None,
+                untranslated: Some(thread::explain_error(&error, self.config.engine)),
+            },
+        };
+        self.transcripts.set(&key, stage);
     }
 
     pub fn add_voice_note(&mut self, mut note: VoiceNote) {
@@ -874,6 +936,9 @@ impl Znga {
             }
             (Purpose::Translate { chat, messages }, Err(error)) => {
                 self.translations.failed(&chat, &messages, error);
+            }
+            (Purpose::Transcript { chat, message }, answer) => {
+                self.transcript_translated(chat, message, answer);
             }
             (Purpose::Test, Ok(_)) => self.set_status("Connected. Znga is ready.", false),
             (Purpose::Briefing { proactive: true }, Err(error))

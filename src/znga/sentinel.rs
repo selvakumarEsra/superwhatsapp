@@ -87,6 +87,13 @@ pub enum Action<'a> {
     Translate {
         hidden: bool,
     },
+    /// Turn a voice note into English text (REQ-ZVOICE): Whisper hears it,
+    /// Znga's engine translates it. `local` is Whisper on this computer;
+    /// `hidden` is a locked or excluded chat.
+    Hear {
+        hidden: bool,
+        local: bool,
+    },
 }
 
 impl Action<'_> {
@@ -109,6 +116,10 @@ impl Action<'_> {
                 "translate messages in a locked or excluded chat".into()
             }
             Action::Translate { .. } => "translate messages".into(),
+            Action::Hear { hidden: true, .. } => {
+                "hear a voice note in a locked or excluded chat".into()
+            }
+            Action::Hear { .. } => "voice note in English".into(),
         }
     }
 }
@@ -172,6 +183,17 @@ pub fn check(action: &Action, origin: Origin) -> Verdict {
         Action::Translate { hidden: false } => match origin {
             Origin::Person => Verdict::allow("you asked for it"),
             _ => Verdict::refuse("translations run only when you ask"),
+        },
+        Action::Hear { hidden: true, .. } => {
+            Verdict::refuse("Znga never reads locked or excluded chats")
+        }
+        // A notice's voice note is heard by itself only on this computer
+        // (REQ-ZVOICE-003.A3); a cloud service hears only what the person
+        // asks for.
+        Action::Hear { local, .. } => match origin {
+            Origin::Person | Origin::OwnChat => Verdict::allow("you asked for it"),
+            _ if *local => Verdict::allow("heard on this computer for your notices"),
+            _ => Verdict::refuse("cloud transcription runs only when you ask"),
         },
         Action::Read { hidden: false }
         | Action::SearchArchive
@@ -419,5 +441,27 @@ mod tests {
         assert!(!check(&open, Origin::OthersText).allowed);
         assert!(!check(&hidden, Origin::Person).allowed);
         assert_eq!(open.label(), "translate messages");
+    }
+
+    #[test]
+    fn voice_notes_are_heard_by_themselves_only_on_this_computer() {
+        let local = Action::Hear {
+            hidden: false,
+            local: true,
+        };
+        let cloud = Action::Hear {
+            hidden: false,
+            local: false,
+        };
+        let hidden = Action::Hear {
+            hidden: true,
+            local: true,
+        };
+        assert!(check(&local, Origin::OthersText).allowed);
+        assert!(check(&local, Origin::Person).allowed);
+        assert!(!check(&cloud, Origin::OthersText).allowed);
+        assert!(check(&cloud, Origin::Person).allowed);
+        assert!(!check(&hidden, Origin::Person).allowed);
+        assert!(!check(&hidden, Origin::OthersText).allowed);
     }
 }

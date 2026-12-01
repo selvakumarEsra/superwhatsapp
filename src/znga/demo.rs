@@ -52,6 +52,47 @@ pub fn apply(app: &mut App, part: &str) -> bool {
         ));
         return true;
     }
+    if part == "znga-voice" {
+        voice(app);
+        return true;
+    }
+    if part == "znga-voice-notice" {
+        // The Znga chat with a voice note's notice in English
+        // (REQ-ZVOICE-003, REQ-ZVOICE-004).
+        use super::thread::{Card, Item, Kind};
+        chat(app);
+        let account = app.account().id.as_str().to_owned();
+        let (chat, title) = app
+            .account()
+            .chats
+            .iter()
+            .find(|c| !c.locked && !c.is_group())
+            .map(|c| (c.id.clone(), app.chat_title(c)))
+            .unwrap_or_default();
+        let now = crate::util::now();
+        if let Some(thread) = app.znga.threads.get_mut(&account) {
+            thread.unasked(
+                Kind::Reminder,
+                format!("{title} sent a voice note."),
+                vec![Item::new(Card::Voice {
+                    note: 0,
+                    chat,
+                    chat_title: title.clone(),
+                    sender: title,
+                    seconds: 42,
+                    text: "I reached the station early. Don't rush, take your time, and bring \
+                           the documents for Saturday. I'll wait near the ticket counter."
+                        .into(),
+                    note_line: "Translated from Tamil by Znga".into(),
+                })],
+                now,
+                false,
+                false,
+            );
+            thread.unread = 0;
+        }
+        return true;
+    }
     if part == "znga-translate" {
         translate(app);
         return true;
@@ -333,5 +374,46 @@ fn translate(app: &mut App) {
             "Hi! Shall we meet tomorrow at my mother's house at eight?",
             Some("Spanish"),
         )),
+    );
+}
+
+/// A chat with voice notes: one shown in English under its player, one
+/// offering Transcribe (`--demo-page znga-voice`, REQ-ZVOICE-005).
+fn voice(app: &mut App) {
+    use super::transcripts::{Entry, Stage};
+    let Some(chat) = app
+        .conversations
+        .iter()
+        .find(|(_, c)| c.messages.iter().any(|m| m.id == "ada-voice"))
+        .map(|(id, _)| id.clone())
+    else {
+        return;
+    };
+    app.znga.config.enabled = true;
+    app.znga.chat_mode = true;
+    app.znga.chat_open = false;
+    app.open_chat = Some(chat.clone());
+    let account = app.account().id.as_str().to_owned();
+    app.znga.transcripts.entries.insert(
+        (chat, "ada-voice".into()),
+        Entry {
+            account,
+            sender: "Ada".into(),
+            stage: Stage::Done {
+                english: "I reached the station early. Don't rush, take your time, and bring the \
+                          documents for Saturday. I'll wait near the ticket counter."
+                    .into(),
+                original: Some((
+                    "நான் சீக்கிரமே ஸ்டேஷனுக்கு வந்துட்டேன். அவசரப்படாதே, நிதானமா வா, சனிக்கிழமைக்கான \
+                     டாக்குமெண்ட்ஸ் எடுத்துட்டு வா. டிக்கெட் கவுண்டர் பக்கத்துல காத்திருக்கேன்."
+                        .into(),
+                    "Tamil".into(),
+                )),
+                untranslated: None,
+            },
+            notice: None,
+            since: std::time::Instant::now(),
+            download_asked: false,
+        },
     );
 }

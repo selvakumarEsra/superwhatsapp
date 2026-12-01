@@ -1,13 +1,32 @@
-//! Voice notes in short (REQ-ZNGA-023): transcription through an
-//! OpenAI-compatible `/audio/transcriptions` endpoint. The default is a
-//! server on this computer (for example whisper.cpp's server started with
-//! `--inference-path /v1/audio/transcriptions`), so nothing leaves it unless
-//! the person points it at a cloud service.
+//! Voice notes in short (REQ-ZNGA-023) and in English (specs/znga-voice.md).
+//! With no endpoint set, whisper.cpp hears them on this computer
+//! (REQ-ZVOICE-001). An OpenAI-compatible `/audio/transcriptions` endpoint
+//! the person sets is still used instead, for example a cloud service.
 
 use std::path::Path;
 use std::time::Duration;
 
 pub const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:8080/v1/audio/transcriptions";
+
+/// Hears the voice note at `path`: Whisper on this computer when
+/// `endpoint` is empty, otherwise that endpoint (REQ-ZVOICE-001.A5).
+/// Blocking: run on its own thread.
+pub fn hear(
+    whisper_dir: &Path,
+    endpoint: &str,
+    model: &str,
+    key: Option<&str>,
+    path: &Path,
+    mime: &str,
+) -> Result<super::whisper::Heard, String> {
+    if endpoint.trim().is_empty() {
+        return super::whisper::transcribe(whisper_dir, path, mime);
+    }
+    transcribe(endpoint, model, key, path, mime).map(|text| super::whisper::Heard {
+        text,
+        language: None,
+    })
+}
 pub const DEFAULT_MODEL: &str = "whisper-1";
 
 /// A multipart/form-data body with the model name and the audio file

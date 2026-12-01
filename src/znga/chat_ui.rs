@@ -752,14 +752,17 @@ fn card(
         title = format!("Sending to {chat_title} in {seconds} s");
     }
     let mut clicked = None;
-    ui.add_space(4.0);
+    // Cards stand apart from the words above them and from each other
+    // (REQ-ZVOICE-004.A2).
+    ui.add_space(8.0);
     egui::Frame::new()
         .fill(palette.surface)
         .stroke(egui::Stroke::new(1.0, palette.outline))
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::same(10))
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::symmetric(14, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
             ui.label(
                 RichText::new(if left.is_some() {
                     "SENDING"
@@ -770,27 +773,26 @@ fn card(
                 .color(palette.accent),
             );
             if !title.is_empty() {
+                ui.add_space(2.0);
                 ui.label(
                     RichText::new(title)
-                        .font(theme::semibold(13.5))
+                        .font(theme::semibold(14.5))
                         .color(palette.text),
                 );
             }
             if !body.is_empty() {
-                ui.label(
-                    RichText::new(body)
-                        .font(theme::regular(13.5))
-                        .color(palette.text),
-                );
+                ui.add_space(6.0);
+                card_body(ui, palette, kind, &body);
             }
             if !meta.is_empty() {
+                ui.add_space(6.0);
                 ui.label(
                     RichText::new(meta)
-                        .font(theme::regular(12.0))
+                        .font(theme::regular(12.5))
                         .color(palette.secondary),
                 );
             }
-            ui.add_space(4.0);
+            ui.add_space(10.0);
             match &item.outcome {
                 Some(outcome) => {
                     ui.label(
@@ -801,6 +803,7 @@ fn card(
                 }
                 None => {
                     ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         let actions = if left.is_some() {
                             SENDING_ACTIONS
                         } else {
@@ -823,6 +826,160 @@ fn card(
             }
         });
     clicked
+}
+
+/// One line of a card's body as it is laid out (REQ-ZVOICE-004.A1).
+#[derive(Clone, Debug, PartialEq)]
+enum BodyLine {
+    /// A section such as "WHAT HAPPENED", shown as "What happened".
+    Heading(String),
+    /// A list item with its marker ("•" or "1.").
+    Item(String, String),
+    Text(String),
+}
+
+/// Reads a card's plain text into headings, list items and paragraphs.
+fn body_lines(text: &str) -> Vec<BodyLine> {
+    let mut lines = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let letters: Vec<char> = line.chars().filter(|c| c.is_alphabetic()).collect();
+        let shouting = letters.len() >= 3
+            && letters.iter().all(|c| c.is_uppercase())
+            && line.chars().count() <= 40
+            && !line.starts_with(['•', '-', '*']);
+        if shouting {
+            let lower = line.trim_end_matches(':').to_lowercase();
+            let mut chars = lower.chars();
+            let heading = chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect())
+                .unwrap_or_default();
+            lines.push(BodyLine::Heading(heading));
+        } else if let Some(rest) = line
+            .strip_prefix("• ")
+            .or_else(|| line.strip_prefix("- "))
+            .or_else(|| line.strip_prefix("* "))
+        {
+            lines.push(BodyLine::Item("•".into(), rest.trim().to_owned()));
+        } else if let Some((number, rest)) = line.split_once(". ")
+            && !number.is_empty()
+            && number.len() <= 3
+            && number.chars().all(|c| c.is_ascii_digit())
+        {
+            lines.push(BodyLine::Item(format!("{number}."), rest.trim().to_owned()));
+        } else {
+            lines.push(BodyLine::Text(line.to_owned()));
+        }
+    }
+    lines
+}
+
+/// A card's body: a needs-you message as a quote (REQ-ZVOICE-004.A3);
+/// otherwise headings, list items and paragraphs with room between them.
+fn card_body(ui: &mut Ui, palette: &theme::Palette, kind: &str, body: &str) {
+    let size = 14.0;
+    if kind == "needsYou" || kind == "voice" {
+        let quote = egui::Frame::new()
+            .fill(palette.bubble_in)
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin {
+                left: 14,
+                right: 10,
+                top: 8,
+                bottom: 8,
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(body)
+                        .font(theme::regular(size))
+                        .color(palette.text),
+                );
+            })
+            .response
+            .rect;
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(quote.min, pos2(quote.left() + 3.0, quote.bottom())),
+            egui::CornerRadius {
+                nw: 6,
+                sw: 6,
+                ne: 0,
+                se: 0,
+            },
+            palette.accent,
+        );
+        return;
+    }
+    for (index, line) in body_lines(body).into_iter().enumerate() {
+        match line {
+            BodyLine::Heading(heading) => {
+                if index > 0 {
+                    ui.add_space(8.0);
+                }
+                ui.label(
+                    RichText::new(heading)
+                        .font(theme::semibold(13.5))
+                        .color(palette.accent),
+                );
+                ui.add_space(2.0);
+            }
+            BodyLine::Item(marker, text) => {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                    ui.painter().text(
+                        pos2(rect.right(), rect.top() + 1.0),
+                        egui::Align2::RIGHT_TOP,
+                        marker,
+                        theme::regular(size),
+                        palette.secondary,
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(text)
+                                .font(theme::regular(size))
+                                .color(palette.text),
+                        )
+                        .wrap(),
+                    );
+                });
+                ui.add_space(3.0);
+            }
+            BodyLine::Text(text) => {
+                ui.label(
+                    RichText::new(text)
+                        .font(theme::regular(size))
+                        .color(palette.text),
+                );
+                ui.add_space(2.0);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::{BodyLine, body_lines};
+
+    #[test]
+    fn a_briefing_reads_as_headings_and_list_items() {
+        let lines = body_lines(
+            "WHAT HAPPENED\n• Ada wants to talk.\n• Rust Berlin shared photos.\n\nNEEDS YOU\n1. Call Ada before 6pm.\nThat is all.",
+        );
+        assert_eq!(
+            lines,
+            vec![
+                BodyLine::Heading("What happened".into()),
+                BodyLine::Item("•".into(), "Ada wants to talk.".into()),
+                BodyLine::Item("•".into(), "Rust Berlin shared photos.".into()),
+                BodyLine::Heading("Needs you".into()),
+                BodyLine::Item("1.".into(), "Call Ada before 6pm.".into()),
+                BodyLine::Text("That is all.".into()),
+            ]
+        );
+        // Short shouting inside a sentence is not a heading.
+        assert_eq!(body_lines("OK"), vec![BodyLine::Text("OK".into())]);
+    }
 }
 
 fn kind_label(kind: &str) -> &'static str {
@@ -1568,4 +1725,125 @@ mod selection_tests {
         assert!(copied.contains("sam@example.com"), "{copied:?}");
         assert!(!copied.contains("##"), "{copied:?}");
     }
+}
+
+/// Under a voice note's player: Transcribe, then its English text, with
+/// Show original when it was translated (REQ-ZVOICE-005). Nothing when
+/// Znga may not read the chat.
+pub fn voice_transcript(
+    ui: &mut Ui,
+    palette: &theme::Palette,
+    chat_id: &str,
+    message: &crate::model::Message,
+    width: f32,
+) {
+    use super::transcripts::view::{self, Shown};
+    if !matches!(
+        message.content,
+        crate::model::Content::Audio {
+            voice_note: true,
+            ..
+        }
+    ) || !view::offered(chat_id)
+    {
+        return;
+    }
+    let link = |ui: &mut Ui, label: &str| {
+        ui.add(
+            egui::Label::new(
+                RichText::new(label)
+                    .font(theme::medium(12.5))
+                    .color(palette.accent),
+            )
+            .sense(Sense::click()),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    };
+    ui.add_space(4.0);
+    ui.allocate_ui_with_layout(
+        vec2(width.max(0.0), 0.0),
+        Layout::top_down(Align::Min),
+        |ui| {
+            ui.set_max_width(width.max(0.0));
+            ui.spacing_mut().item_spacing.y = 4.0;
+            match view::shown(chat_id, &message.id) {
+                None => {
+                    if link(ui, "📝 Transcribe to English") {
+                        view::click(chat_id, &message.id);
+                    }
+                }
+                Some(Shown::Working(what)) => {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(12.0));
+                        ui.label(
+                            RichText::new(what)
+                                .font(theme::regular(12.5))
+                                .color(palette.secondary),
+                        );
+                    });
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(250));
+                }
+                Some(Shown::Text {
+                    english,
+                    original,
+                    untranslated,
+                }) => {
+                    let showing_original =
+                        original.is_some() && view::showing_original(chat_id, &message.id);
+                    let text = match (&original, showing_original) {
+                        (Some((words, _)), true) => words.clone(),
+                        _ => english,
+                    };
+                    ui.scope(|ui| {
+                        selectable(ui);
+                        ui.label(
+                            RichText::new(text)
+                                .font(theme::regular(widgets::MESSAGE_TEXT_SIZE))
+                                .color(palette.text),
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        let note = match (&original, &untranslated) {
+                            (Some((_, language)), _) if showing_original => {
+                                format!("{language}, as heard by Whisper")
+                            }
+                            (Some((_, language)), _) => {
+                                format!("Translated from {language} by Znga")
+                            }
+                            (None, Some(why)) => format!("Not translated: {why}"),
+                            (None, None) => "Transcribed by Whisper".to_owned(),
+                        };
+                        ui.label(
+                            RichText::new(note)
+                                .font(theme::regular(11.5))
+                                .italics()
+                                .color(palette.secondary),
+                        );
+                        if original.is_some() {
+                            let label = if showing_original {
+                                "Show English"
+                            } else {
+                                "Show original"
+                            };
+                            if link(ui, label) {
+                                view::flip_original(chat_id, &message.id);
+                            }
+                        }
+                    });
+                }
+                Some(Shown::Failed(reason)) => {
+                    ui.label(
+                        RichText::new(reason)
+                            .font(theme::regular(12.5))
+                            .color(palette.secondary),
+                    );
+                    if link(ui, "Try again") {
+                        view::click(chat_id, &message.id);
+                    }
+                }
+            }
+        },
+    );
 }

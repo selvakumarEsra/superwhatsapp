@@ -11561,6 +11561,8 @@ fn voice_player(
             message: message.id.clone(),
         });
     }
+    #[cfg(feature = "znga")]
+    crate::znga::chat_ui::voice_transcript(ui, &palette, &view.chat.id, message, width); // znga hook
     // The time and ticks share the duration's line, as on the phone. A long
     // error leaves them no room, so they keep a line of their own.
     let right = row.response.rect.right();

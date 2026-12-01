@@ -680,7 +680,10 @@ pub fn card_action(app: &mut App, entry: u64, index: usize, action: &str) {
     let now = crate::util::now();
     let mut outcome = Some(Card::outcome(action).to_owned());
     match (&card, action) {
-        (Card::NeedsYou { chat, .. } | Card::CatchUp { chat, .. }, "open") => open_chat(app, chat),
+        (
+            Card::NeedsYou { chat, .. } | Card::CatchUp { chat, .. } | Card::Voice { chat, .. },
+            "open",
+        ) => open_chat(app, chat),
         (Card::NeedsYou { chat, text, .. }, "draft") => {
             app.znga
                 .alerts
@@ -1257,6 +1260,50 @@ pub fn voice_note(app: &mut App, note: &super::VoiceNote) {
             chat_title: note.chat_title.clone(),
             sender: note.sender_name.clone(),
             seconds,
+            text: String::new(),
+            note_line: String::new(),
+        })],
+    );
+}
+
+/// A voice note Znga heard by itself, now in English: its notice
+/// (REQ-ZVOICE-003). `heard` is the English text with the original words
+/// and their language when translated, or why it could not be heard.
+pub fn voice_heard(
+    app: &mut App,
+    account: &str,
+    chat: &str,
+    message: &str,
+    notice: super::transcripts::Notice,
+    heard: Result<(String, Option<(String, String)>), String>,
+) {
+    let note = app
+        .znga
+        .voice_notes
+        .iter()
+        .find(|n| n.chat == chat && n.message == message)
+        .map(|n| n.id)
+        .unwrap_or_default();
+    let (text, note_line) = match heard {
+        Ok((english, Some((_, language)))) => {
+            (english, format!("Translated from {language} by Znga"))
+        }
+        Ok((english, None)) => (english, String::new()),
+        Err(reason) => (String::new(), reason),
+    };
+    unasked(
+        app,
+        account,
+        Kind::Reminder,
+        format!("{} sent a voice note.", notice.sender),
+        vec![Item::new(Card::Voice {
+            note,
+            chat: chat.to_owned(),
+            chat_title: notice.chat_title,
+            sender: notice.sender,
+            seconds: notice.seconds.unwrap_or_default(),
+            text,
+            note_line,
         })],
     );
 }
@@ -1556,6 +1603,112 @@ mod tests {
             .excluded_chats
             .insert(chat_key(app.account().id.as_str(), "kim@s.whatsapp.net"));
         (root, app)
+    }
+
+    /// What Whisper heard reaches Znga, which translates it to English and
+    /// posts the voice note's notice (REQ-ZVOICE-002, REQ-ZVOICE-003).
+    #[test]
+    fn a_heard_voice_note_is_put_into_english_and_noticed() {
+        use crate::znga::transcripts::{Notice, Stage};
+        use crate::znga::whisper::Heard;
+        let (_root, mut app) = app("[1] I'll call you at five");
+        let account = app.account().id.as_str().to_owned();
+        let key = ("ada@s.whatsapp.net".to_owned(), "v1".to_owned());
+        app.znga.transcripts.want(
+            key.clone(),
+            &account,
+            "Ada Lovelace",
+            Some(Notice {
+                chat_title: "Ada Lovelace".into(),
+                sender: "Ada Lovelace".into(),
+                seconds: Some(12),
+            }),
+        );
+        app.znga.transcripts.set(&key, Stage::Hearing);
+        app.znga
+            .transcripts
+            .results
+            .0
+            .send((
+                key.clone(),
+                Ok(Heard {
+                    text: "நான் ஐந்து மணிக்கு அழைக்கிறேன்".into(),
+                    language: Some("ta".into()),
+                }),
+            ))
+            .unwrap();
+        for _ in 0..20 {
+            hooks::tick(&mut app);
+            if app.znga.transcripts.english(&key.0, &key.1).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        hooks::tick(&mut app);
+        assert_eq!(
+            app.znga.transcripts.english(&key.0, &key.1),
+            Some("I'll call you at five")
+        );
+        let (_, card) = last_card(&app);
+        match card {
+            Card::Voice {
+                text, note_line, ..
+            } => {
+                assert_eq!(text, "I'll call you at five");
+                assert_eq!(note_line, "Translated from Tamil by Znga");
+            }
+            other => panic!("expected a voice card, got {other:?}"),
+        }
+        // English is shown as heard, with no translation asked for.
+        let english = ("ada@s.whatsapp.net".to_owned(), "v2".to_owned());
+        app.znga
+            .transcripts
+            .want(english.clone(), &account, "Ada", None);
+        app.znga.transcripts.set(&english, Stage::Hearing);
+        app.znga
+            .transcripts
+            .results
+            .0
+            .send((
+                english.clone(),
+                Ok(Heard {
+                    text: "see you at five".into(),
+                    language: Some("en".into()),
+                }),
+            ))
+            .unwrap();
+        hooks::tick(&mut app);
+        assert_eq!(
+            app.znga.transcripts.stage(&english.0, &english.1),
+            Some(&Stage::Done {
+                english: "see you at five".into(),
+                original: None,
+                untranslated: None,
+            })
+        );
+    }
+
+    /// Transcribe in a bubble: never in a locked chat, and a cloud service
+    /// needs consent (REQ-ZVOICE-005.A1, REQ-ZVOICE-001.A5).
+    #[test]
+    fn transcribe_is_refused_where_znga_may_not_hear() {
+        use crate::znga::transcripts::Stage;
+        let (_root, mut app) = app("");
+        hooks::request_transcript(&mut app, "locked@s.whatsapp.net", "v1");
+        assert!(
+            app.znga
+                .transcripts
+                .stage("locked@s.whatsapp.net", "v1")
+                .is_none(),
+            "a locked chat is never heard"
+        );
+        app.znga.config.voice_endpoint = "https://api.openai.com/v1/audio/transcriptions".into();
+        app.znga.config.cloud_consent = false;
+        hooks::request_transcript(&mut app, "ada@s.whatsapp.net", "v1");
+        assert!(matches!(
+            app.znga.transcripts.stage("ada@s.whatsapp.net", "v1"),
+            Some(Stage::Failed(reason)) if reason.contains("Confirm")
+        ));
     }
 
     fn sends(app: &App) -> usize {

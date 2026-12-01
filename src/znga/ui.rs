@@ -719,42 +719,12 @@ fn setup(app: &mut App, ui: &mut Ui) {
 
     card(ui, &palette, |ui| {
         ui.label(RichText::new("Voice notes").strong());
-        let config = &mut app.znga.config;
-        egui::Grid::new("znga-voice-grid")
-            .num_columns(2)
-            .show(ui, |ui| {
-                ui.label("Transcription");
-                changed |= ui
-                    .add(
-                        egui::TextEdit::singleline(&mut config.voice_endpoint)
-                            .hint_text(super::voice::DEFAULT_ENDPOINT),
-                    )
-                    .changed();
-                ui.end_row();
-                ui.label("Model");
-                changed |= ui
-                    .add(
-                        egui::TextEdit::singleline(&mut config.voice_model)
-                            .hint_text(super::voice::DEFAULT_MODEL),
-                    )
-                    .changed();
-                ui.end_row();
-            });
-        let local = super::voice::is_local(&config.voice_endpoint());
-        ui.label(
-            RichText::new(if local {
-                "Runs on this computer: start a whisper.cpp server with \
-                 `--inference-path /v1/audio/transcriptions --port 8080`."
-            } else {
-                "This service receives the voice notes you summarise. It uses your OpenAI \
-                 key and needs the privacy consent above."
-            })
-            .small()
-            .color(if local {
-                palette.secondary
-            } else {
-                palette.warning
-            }),
+        changed |= voice_setup(
+            ui,
+            &palette,
+            &mut app.znga.config,
+            &app.znga.whisper_dir,
+            &app.waker,
         );
     });
 
@@ -959,5 +929,103 @@ fn chat_choices(app: &mut App, ui: &mut Ui) -> bool {
             }
         }
     }
+    changed
+}
+
+/// Voice notes in English (REQ-ZVOICE-001): whether Whisper is ready on
+/// this computer, the button that sets it up, and the optional endpoint
+/// that replaces it. Returns whether the config changed.
+fn voice_setup(
+    ui: &mut egui::Ui,
+    palette: &crate::theme::Palette,
+    config: &mut super::config::Config,
+    dir: &std::path::Path,
+    waker: &crate::backend::Waker,
+) -> bool {
+    use super::whisper::{self, Setup, Status};
+    let mut changed = false;
+    ui.label(
+        RichText::new(
+            "Voice notes are turned into text on this computer by Whisper, and Znga \
+             translates them to English. Use Transcribe under a voice note, or let Znga's \
+             notices show them.",
+        )
+        .small()
+        .color(palette.secondary),
+    );
+    ui.add_space(4.0);
+    if config.voice_endpoint().is_empty() {
+        let setup = whisper::setup_state();
+        match (&setup, whisper::status(dir)) {
+            (Setup::Working(what, fraction), _) => {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new());
+                    ui.label(what.as_str());
+                });
+                if let Some(fraction) = fraction {
+                    ui.add(egui::ProgressBar::new(*fraction).show_percentage());
+                }
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(300));
+            }
+            (_, Status::Ready) => {
+                ui.label(
+                    RichText::new("✓ Voice transcription is ready on this computer.")
+                        .color(palette.accent),
+                );
+            }
+            (_, status) => {
+                if let Setup::Failed(error) = &setup {
+                    ui.label(RichText::new(error.as_str()).color(palette.warning));
+                }
+                let what = match status {
+                    Status::NoProgram => {
+                        "Installs whisper.cpp with Homebrew and downloads its speech model \
+                         (about 550 MB)."
+                    }
+                    _ => "Downloads Whisper's speech model (about 550 MB).",
+                };
+                ui.label(RichText::new(what).small().color(palette.secondary));
+                if ui.button("Set up voice transcription").clicked() {
+                    let waker = waker.clone();
+                    whisper::set_up(dir.to_owned(), move || waker.wake());
+                }
+            }
+        }
+    }
+    ui.add_space(4.0);
+    ui.collapsing("Use a transcription service instead", |ui| {
+        egui::Grid::new("znga-voice-grid")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Endpoint");
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut config.voice_endpoint)
+                            .hint_text("Empty: Whisper on this computer"),
+                    )
+                    .changed();
+                ui.end_row();
+                ui.label("Model");
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut config.voice_model)
+                            .hint_text(super::voice::DEFAULT_MODEL),
+                    )
+                    .changed();
+                ui.end_row();
+            });
+        if !config.voice_is_local() {
+            ui.label(
+                RichText::new(
+                    "This service receives the voice notes you transcribe. It uses your OpenAI \
+                     key and needs the privacy consent above. Voice notes are then never \
+                     transcribed by themselves.",
+                )
+                .small()
+                .color(palette.warning),
+            );
+        }
+    });
     changed
 }

@@ -59,6 +59,12 @@ pub enum Card {
         chat_title: String,
         sender: String,
         seconds: u32,
+        /// What it says, in English (REQ-ZVOICE-003), kept across restarts.
+        #[serde(default)]
+        text: String,
+        /// "Translated from Tamil by Znga", or why it could not be heard.
+        #[serde(default)]
+        note_line: String,
     },
     #[serde(rename_all = "camelCase")]
     Promise {
@@ -127,13 +133,27 @@ impl Card {
                 chat_title,
                 sender,
                 seconds,
+                text,
+                note_line,
                 ..
-            } => (
-                "voice",
-                format!("Voice note from {sender}"),
-                format!("{seconds} s"),
-                chat_title.clone(),
-            ),
+            } => {
+                let length = if *seconds > 0 {
+                    format!("{seconds} s")
+                } else {
+                    String::new()
+                };
+                let meta = [chat_title.as_str(), length.as_str(), note_line.as_str()]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                (
+                    "voice",
+                    format!("Voice note from {sender}"),
+                    text.clone(),
+                    meta,
+                )
+            }
             Card::Promise {
                 chat_title,
                 text,
@@ -174,7 +194,10 @@ impl Card {
             ],
             Card::CatchUp { .. } => &[("open", "Open chat")],
             Card::Plan { .. } => &[("calendar", "Add to calendar"), ("dismiss", "Dismiss")],
-            Card::Voice { .. } => &[("summarise", "Summarise")],
+            Card::Voice { seconds, .. } if *seconds >= 30 => {
+                &[("summarise", "Summarise"), ("open", "Open chat")]
+            }
+            Card::Voice { .. } => &[("open", "Open chat")],
             Card::Promise { .. } => &[("done", "Done"), ("notPromise", "Not a promise")],
             Card::Drift { .. } => &[("opener", "Draft an opener")],
         }
