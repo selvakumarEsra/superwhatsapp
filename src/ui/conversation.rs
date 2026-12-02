@@ -9651,6 +9651,10 @@ fn rich_body(
     let translated = crate::znga::translate::inline::shown(&view.chat.id, &message.id); // znga hook
     #[cfg(feature = "znga")]
     let text = translated.as_deref().unwrap_or(text); // znga hook
+    #[cfg(feature = "znga")]
+    let crux = crate::znga::links_ui::crux_view(&view.chat.id, &message.id, text); // znga hook
+    #[cfg(feature = "znga")]
+    let text = crux.as_deref().unwrap_or(text); // znga hook
     let palette = view.palette;
     let mentions = mentions_of(view, message);
     let style = markup::Style {

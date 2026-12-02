@@ -42,6 +42,9 @@ pub fn observe_incoming(app: &mut App, chat_id: &str, message: &Message) {
     if !app.znga.config.enabled || message.from_me {
         return;
     }
+    // Watches cover groups and followed channels the person picked
+    // (REQ-ZAGENT-003), channels included.
+    super::agent_ui::watch_incoming(app, chat_id, message);
     let account = app.account().id.as_str().to_owned();
     let now = crate::util::now();
     let Some(chat) = app.chat(chat_id) else {
@@ -330,7 +333,7 @@ fn request_draft_with(app: &mut App, account: &str, chat: &str, kind: Kind, coac
     let lines = lines_of(app, account, chat);
     let chat_title = title_of(app, account, chat);
     let twin = twin_for(app, account, chat);
-    let prompt = match kind {
+    let mut prompt = match kind {
         Kind::CheckIn => prompt::checkin(
             &twin,
             &chat_title,
@@ -340,6 +343,15 @@ fn request_draft_with(app: &mut App, account: &str, chat: &str, kind: Kind, coac
         ),
         _ => prompt::twin_reply(&twin, &chat_title, &lines),
     };
+    // The person's notes that fit the last messages (REQ-ZAGENT-006).
+    let recent: Vec<&str> = lines
+        .iter()
+        .rev()
+        .take(3)
+        .map(|l| l.text.as_str())
+        .collect();
+    let notes = super::agent_ui::notes_for(app, account, &recent.join("\n"));
+    prompt::with_knowledge(&mut prompt, &notes, false);
     let purpose = Purpose::Draft {
         kind,
         account: account.to_owned(),
@@ -470,7 +482,7 @@ pub fn request_ask(app: &mut App, question: String) {
 }
 
 /// The archive and the chats Znga may read on `account`.
-fn archive_of(app: &App, account: &str) -> Option<PathBuf> {
+pub(super) fn archive_of(app: &App, account: &str) -> Option<PathBuf> {
     app.accounts
         .iter()
         .find(|known| known.id.as_str() == account)
@@ -551,7 +563,7 @@ fn answer(app: &mut App, ask: u64) {
         AskOrigin::Panel => app.account().id.as_str().to_owned(),
     };
     let context = app.znga.activity.recent(120);
-    let (prompt, refs) = prompt::answer_with_hits(
+    let (mut prompt, refs) = prompt::answer_with_hits(
         &your_name(app, &account),
         &context,
         &asking.hits,
@@ -560,6 +572,14 @@ fn answer(app: &mut App, ask: u64) {
     );
     if let Some(asking) = app.znga.asking.get_mut(&ask) {
         asking.refs = refs;
+    }
+    // The person's notes that match (REQ-ZAGENT-006).
+    let notes = super::agent_ui::notes_for(app, &account, &asking.question);
+    prompt::with_knowledge(&mut prompt, &notes, true);
+    super::agent_ui::answering_with(app, &account, notes);
+    // An attachment the person chose Ask about it… on (REQ-ZMEDIA-001.A4).
+    if matches!(asking.origin, AskOrigin::Thread { .. }) {
+        super::media_ui::attach(app, &account, &mut prompt);
     }
     if let Err(error) = app.znga.submit(prompt, Purpose::Answer { ask }) {
         let now = crate::util::now();
@@ -1005,7 +1025,7 @@ fn own_chat(app: &App) -> Option<(crate::model::AccountId, String)> {
 }
 
 /// Our own chat's id on `account`.
-fn own_chat_of(app: &App, account: &str) -> Option<String> {
+pub(super) fn own_chat_of(app: &App, account: &str) -> Option<String> {
     app.accounts
         .iter()
         .find(|known| known.id.as_str() == account)
@@ -1104,7 +1124,12 @@ fn apply(app: &mut App, effects: Vec<Effect>) {
                 account,
                 text,
                 refs,
-            } => super::chat::answer_cited(app, &account, text, refs),
+            } => {
+                // Each note the answer used, as a card that opens it
+                // (REQ-ZAGENT-006).
+                let items = super::agent_ui::note_cards(app, &account, &text);
+                super::chat::answer_cited_with(app, &account, text, refs, items);
+            }
         }
     }
 }
@@ -1304,6 +1329,12 @@ fn store_replies(app: &mut App) {
                     super::chat::loaded(app, &account, loaded.thread, &loaded.ask);
                     app.znga.people.restore(loaded.facts);
                     app.znga.promises.restore(loaded.promises);
+                    app.znga.agent.restore(&account, loaded.actions);
+                    app.znga
+                        .agent
+                        .restore_watches(&account, loaded.watches, loaded.watch_runs);
+                    app.znga.agent.restore_notes(&account, loaded.notes);
+                    super::links_ui::restore(app, &account, loaded.cruxes);
                     app.znga.people.mark_dirty();
                     app.znga.promises.mark_dirty();
                 }
@@ -1498,6 +1529,7 @@ pub fn tick(app: &mut App) {
     sync_inline(app);
     drive_transcripts(app);
     drive_invites(app);
+    super::agent_ui::drive(app);
     app.znga.save_if_dirty(&app.files);
     if !app.znga.config.enabled {
         return;

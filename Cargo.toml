@@ -219,6 +219,7 @@ fastframe-file = { git = "https://github.com/crmne/fastframe", tag = "v0.15.4" }
 fastframe-audio = { git = "https://github.com/crmne/fastframe", tag = "v0.15.4" }
 # Self-update from GitHub releases with signed checksums, a helper and rollback.
 fastframe-update = { git = "https://github.com/crmne/fastframe", tag = "v0.15.4", features = ["reqwest"] }
+pdf-extract = "0.9"
 
 [patch.crates-io]
 # crmne/egui apps-0.36.2, shared with Spotifast, RekordFlash and TonePush: egui

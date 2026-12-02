@@ -97,6 +97,13 @@ pub enum Card {
         chat_title: String,
         reason: String,
     },
+    /// A result an action offers to keep: its button saves it to
+    /// Knowledge (REQ-ZAGENT-005).
+    #[serde(rename_all = "camelCase")]
+    Save { title: String, text: String },
+    /// A note an answer used; its button opens it (REQ-ZAGENT-006).
+    #[serde(rename_all = "camelCase")]
+    Note { note: u64, title: String },
 }
 
 impl Card {
@@ -208,6 +215,18 @@ impl Card {
             Card::Drift {
                 chat_title, reason, ..
             } => ("drift", chat_title.clone(), reason.clone(), String::new()),
+            Card::Note { title, .. } => (
+                "note",
+                title.clone(),
+                String::new(),
+                "From your Knowledge".to_owned(),
+            ),
+            Card::Save { title, text } => (
+                "save",
+                title.clone(),
+                text.clone(),
+                "Keep it in Knowledge?".to_owned(),
+            ),
         }
     }
 
@@ -234,6 +253,8 @@ impl Card {
             Card::Voice { .. } => &[("open", "Open chat")],
             Card::Promise { .. } => &[("done", "Done"), ("notPromise", "Not a promise")],
             Card::Drift { .. } => &[("opener", "Draft an opener")],
+            Card::Save { .. } => &[("save", "Save to Knowledge"), ("dismiss", "Dismiss")],
+            Card::Note { .. } => &[("openNote", "Open note")],
             Card::Invite { .. } => &[
                 ("invite", "Send invites"),
                 ("connect", "Connect Google Calendar"),
@@ -253,7 +274,9 @@ impl Card {
             | Card::Promise { chat, .. }
             | Card::Drift { chat, .. }
             | Card::Invite { chat, .. } => Some(chat).filter(|c| !c.is_empty()).map(|c| c.as_str()),
-            Card::Briefing { .. } | Card::Plan { .. } => None,
+            Card::Briefing { .. } | Card::Plan { .. } | Card::Save { .. } | Card::Note { .. } => {
+                None
+            }
         }
     }
 
@@ -272,6 +295,7 @@ impl Card {
             "opener" => "Drafting an opener…",
             "draft" => "Drafting a reply…",
             "copy" => "Copied",
+            "save" => "Saved to Knowledge",
             _ => "Opened",
         }
     }
@@ -279,7 +303,7 @@ impl Card {
     /// Whether taking `action` closes the card. Opening a chat or copying
     /// can be done again.
     pub fn closes(action: &str) -> bool {
-        !matches!(action, "open" | "copy")
+        !matches!(action, "open" | "copy" | "openNote")
     }
 }
 

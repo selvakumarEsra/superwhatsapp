@@ -10,6 +10,19 @@ use super::{Briefing, Tab};
 
 /// Applies a Znga demo flag; `false` when `part` is not one.
 pub fn apply(app: &mut App, part: &str) -> bool {
+    // Watches, Actions and Knowledge with samples (REQ-ZAGENT-001).
+    let page = match part {
+        "znga-watches" => Some(super::agent::Page::Watches),
+        "znga-actions" => Some(super::agent::Page::Actions),
+        "znga-knowledge" => Some(super::agent::Page::Knowledge),
+        _ => None,
+    };
+    if let Some(page) = page {
+        chat(app);
+        agent(app);
+        super::agent_ui::open(app, page);
+        return true;
+    }
     if part == "znga-chat" {
         chat(app);
         return true;
@@ -99,6 +112,10 @@ pub fn apply(app: &mut App, part: &str) -> bool {
     }
     if part == "znga-translate" {
         translate(app);
+        return true;
+    }
+    if part == "znga-crux" {
+        crux(app);
         return true;
     }
     let tab = match part {
@@ -503,4 +520,127 @@ fn invite(app: &mut App) {
         );
         thread.unread = 0;
     }
+}
+
+/// A sample action, watch and note for the agent pages.
+fn agent(app: &mut App) {
+    use super::actions::{Action, Step};
+    use super::watch::{Watch, WatchedChat};
+    let account = app.account().id.as_str().to_owned();
+    let now = crate::util::now();
+    let mut action = Action::new(0);
+    action.name = "Answer a price question".into();
+    action.instruction = "Reply with the price from my price list".into();
+    action.steps = vec![Step::PullOut, Step::DraftReply, Step::NotifyMe];
+    action.use_knowledge = true;
+    let _ = app.znga.agent.save(&account, action);
+    let group = app
+        .account()
+        .chats
+        .iter()
+        .find(|c| c.is_group() && !c.locked)
+        .map(|c| WatchedChat {
+            id: c.id.clone(),
+            title: app.chat_title(c),
+        });
+    if let Some(group) = group {
+        let mut watch = Watch::new(0, now);
+        watch.name = "Price questions".into();
+        watch.chats = vec![group.clone()];
+        watch.keywords = vec!["price".into(), "how much".into()];
+        watch.action = 1;
+        let watches = app.znga.agent.watches_mut(&account);
+        if watches.save(watch).is_ok() {
+            watches.start(1, &group.id, &group.title, "demo-1", now - 600, 0);
+            watches.finish(
+                1,
+                &group.id,
+                "demo-1",
+                "Put a draft for the group in Drafts. Notified you.".into(),
+            );
+        }
+    }
+    super::agent_ui::save_note(
+        app,
+        &account,
+        "Price list",
+        "Mugs: 8 pounds each. Plates: 12 pounds. Free delivery over 40 pounds.",
+    );
+    super::agent_ui::save_note(
+        app,
+        &account,
+        "Refunds",
+        "Refunds are given within 30 days with the receipt.",
+    );
+}
+
+/// A chat with a shared link whose crux shows under it, and another
+/// offering one (`--demo-page znga-crux`, REQ-ZMEDIA-007).
+fn crux(app: &mut App) {
+    let Some(chat) = app
+        .account()
+        .chats
+        .iter()
+        .find(|chat| !chat.locked && !chat.is_group())
+        .map(|chat| chat.id.clone())
+    else {
+        return;
+    };
+    app.znga.config.enabled = true;
+    app.znga.chat_mode = true;
+    app.znga.chat_open = false;
+    let now = crate::util::now();
+    let Some(template) = app
+        .conversations
+        .get(&chat)
+        .and_then(|c| c.messages.iter().rev().find(|m| !m.from_me).cloned())
+    else {
+        return;
+    };
+    let incoming = |id: &str, text: &str, at: i64| {
+        let mut message = template.clone();
+        message.content = crate::model::Content::text(text);
+        message.reactions = Default::default();
+        message.id = id.to_owned();
+        message.chat = chat.clone();
+        message.sender = chat.clone();
+        message.from_me = false;
+        message.timestamp = at;
+        message
+    };
+    let url = "https://blog.example.org/2027/05/rust-2027-edition";
+    let first = incoming(
+        "demo-link-1",
+        &format!("Worth a read before Monday's meeting 👀 {url}"),
+        now - 90,
+    );
+    let second = incoming(
+        "demo-link-2",
+        "And the venue page: https://events.example.com/rustconf/venue",
+        now - 40,
+    );
+    let conversation = app.conversations.entry(chat.clone()).or_default();
+    conversation.messages.push(first);
+    conversation.messages.push(second);
+    app.open_chat = Some(chat.clone());
+    let account = app.account().id.as_str().to_owned();
+    app.znga.links.keep(
+        &account,
+        super::links::Crux {
+            chat,
+            message: "demo-link-1".into(),
+            url: url.into(),
+            title: Some("Announcing the Rust 2027 edition".into()),
+            summary: Some(
+                "The Rust 2027 edition ships on 15 May with Rust 1.104.\n\
+                 Async closures and generators become stable.\n\
+                 The old `try!` macro and two lints are removed.\n\
+                 `cargo fix --edition` moves most code over by itself."
+                    .into(),
+            ),
+            error: None,
+            hidden: false,
+            at: now,
+        },
+    );
 }

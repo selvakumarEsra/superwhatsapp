@@ -11,14 +11,17 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use rusqlite::{Connection, params};
 
+use super::actions::Action;
 use super::archive_ask::{self, Hit, Visible};
 use super::coach::{self, Rhythm};
+use super::knowledge::Note;
 use super::memory::Fact;
 use super::proactive::Seen;
 use super::promises::{Owes, Promise, State};
 use super::provider::Turn;
 use super::sentinel::{Entry, Origin};
 use super::thread;
+use super::watch::{Run as WatchRun, Watch};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS ask_turns (
@@ -57,7 +60,42 @@ CREATE TABLE IF NOT EXISTS audit (
     origin TEXT NOT NULL,
     allowed INTEGER NOT NULL,
     reason TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS actions (
+    id INTEGER PRIMARY KEY,
+    position INTEGER NOT NULL,
+    body TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS watches (
+    id INTEGER PRIMARY KEY,
+    body TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS watch_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    body TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY,
+    body TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cruxes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    body TEXT NOT NULL
 );";
+
+/// Rows of JSON bodies, skipping any that no longer read.
+fn bodies<T: serde::de::DeserializeOwned>(c: &Connection, sql: &str) -> rusqlite::Result<Vec<T>> {
+    Ok(c.prepare(sql)?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter_map(|body| serde_json::from_str(&body).ok())
+        .collect())
+}
+
+fn json<T: serde::Serialize>(value: &T) -> rusqlite::Result<String> {
+    serde_json::to_string(value).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+}
 
 /// The most Ask turns kept.
 pub const ASK_KEEP: usize = 200;
@@ -76,6 +114,15 @@ pub struct Loaded {
     pub audit: Vec<Entry>,
     /// The Znga chat (REQ-ZCHAT-001).
     pub thread: Vec<thread::Entry>,
+    /// The person's actions (REQ-ZAGENT-002.A4).
+    pub actions: Vec<Action>,
+    /// The person's watches and their runs (REQ-ZAGENT-003).
+    pub watches: Vec<Watch>,
+    pub watch_runs: Vec<WatchRun>,
+    /// The person's Knowledge (REQ-ZAGENT-005).
+    pub notes: Vec<Note>,
+    /// The cruxes of links (REQ-ZMEDIA-007.A3).
+    pub cruxes: Vec<super::links::Crux>,
 }
 
 impl Db {
@@ -110,6 +157,7 @@ impl Db {
                 Ok(Turn {
                     from_user: row.get(0)?,
                     text: row.get(1)?,
+                    images: Vec::new(),
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -182,12 +230,28 @@ impl Db {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
+        let actions = c
+            .prepare("SELECT body FROM actions ORDER BY position")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|body| serde_json::from_str(&body).ok())
+            .collect();
+        let watches = bodies(c, "SELECT body FROM watches ORDER BY id")?;
+        let watch_runs = bodies(c, "SELECT body FROM watch_runs ORDER BY id")?;
+        let notes = bodies(c, "SELECT body FROM notes ORDER BY id")?;
+        let cruxes = bodies(c, "SELECT body FROM cruxes ORDER BY id")?;
         Ok(Loaded {
             ask,
             facts,
             promises,
             audit,
             thread,
+            actions,
+            watches,
+            watch_runs,
+            notes,
+            cruxes,
         })
     }
 
@@ -262,6 +326,71 @@ impl Db {
         tx.commit()
     }
 
+    /// Keeps the person's actions, replacing what was kept
+    /// (REQ-ZAGENT-002.A4).
+    pub fn save_actions(&mut self, actions: &[Action]) -> rusqlite::Result<()> {
+        let tx = self.connection.transaction()?;
+        tx.execute("DELETE FROM actions", [])?;
+        for (position, action) in actions.iter().enumerate() {
+            let body = serde_json::to_string(action)
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+            tx.execute(
+                "INSERT INTO actions (id, position, body) VALUES (?1, ?2, ?3)",
+                params![action.id as i64, position as i64, body],
+            )?;
+        }
+        tx.commit()
+    }
+
+    /// Keeps the cruxes of links, replacing what was kept
+    /// (REQ-ZMEDIA-007.A3).
+    pub fn save_cruxes(&mut self, cruxes: &[super::links::Crux]) -> rusqlite::Result<()> {
+        let tx = self.connection.transaction()?;
+        tx.execute("DELETE FROM cruxes", [])?;
+        for crux in cruxes {
+            tx.execute(
+                "INSERT INTO cruxes (body) VALUES (?1)",
+                params![json(crux)?],
+            )?;
+        }
+        tx.commit()
+    }
+
+    /// Keeps the person's notes, replacing what was kept: a deleted note
+    /// is gone (REQ-ZAGENT-005.A3).
+    pub fn save_notes(&mut self, notes: &[Note]) -> rusqlite::Result<()> {
+        let tx = self.connection.transaction()?;
+        tx.execute("DELETE FROM notes", [])?;
+        for note in notes {
+            tx.execute(
+                "INSERT INTO notes (id, body) VALUES (?1, ?2)",
+                params![note.id as i64, json(note)?],
+            )?;
+        }
+        tx.commit()
+    }
+
+    /// Keeps the person's watches and their logs, replacing what was kept
+    /// (REQ-ZAGENT-003).
+    pub fn save_watches(&mut self, watches: &[Watch], runs: &[WatchRun]) -> rusqlite::Result<()> {
+        let tx = self.connection.transaction()?;
+        tx.execute("DELETE FROM watches", [])?;
+        tx.execute("DELETE FROM watch_runs", [])?;
+        for watch in watches {
+            tx.execute(
+                "INSERT INTO watches (id, body) VALUES (?1, ?2)",
+                params![watch.id as i64, json(watch)?],
+            )?;
+        }
+        for run in runs {
+            tx.execute(
+                "INSERT INTO watch_runs (body) VALUES (?1)",
+                params![json(run)?],
+            )?;
+        }
+        tx.commit()
+    }
+
     pub fn append_audit(&mut self, entries: &[Entry]) -> rusqlite::Result<()> {
         let tx = self.connection.transaction()?;
         for e in entries {
@@ -305,6 +434,23 @@ pub enum Job {
         archive: PathBuf,
         entries: Vec<Entry>,
     },
+    SaveActions {
+        archive: PathBuf,
+        actions: Vec<Action>,
+    },
+    SaveWatches {
+        archive: PathBuf,
+        watches: Vec<Watch>,
+        runs: Vec<WatchRun>,
+    },
+    SaveNotes {
+        archive: PathBuf,
+        notes: Vec<Note>,
+    },
+    SaveCruxes {
+        archive: PathBuf,
+        cruxes: Vec<super::links::Crux>,
+    },
     /// Recent messages of visible chats, to start Znga's activity from.
     Seed {
         account: String,
@@ -336,7 +482,7 @@ pub enum Job {
 pub enum Reply {
     Loaded {
         account: String,
-        loaded: Loaded,
+        loaded: Box<Loaded>,
     },
     Seeded {
         account: String,
@@ -454,7 +600,10 @@ fn run(dbs: &mut HashMap<PathBuf, Db>, job: Job) -> Option<Reply> {
     match job {
         Job::Load { account, archive } => match db(dbs, &archive) {
             Ok(db) => match db.load(&account) {
-                Ok(loaded) => Some(Reply::Loaded { account, loaded }),
+                Ok(loaded) => Some(Reply::Loaded {
+                    account,
+                    loaded: Box::new(loaded),
+                }),
                 Err(error) => failed(error.to_string()),
             },
             Err(error) => failed(error),
@@ -477,6 +626,30 @@ fn run(dbs: &mut HashMap<PathBuf, Db>, job: Job) -> Option<Reply> {
         Job::SavePromises { archive, items } => {
             let result = db(dbs, &archive)
                 .and_then(|db| db.save_promises(&items).map_err(|e| e.to_string()));
+            result.err().and_then(failed)
+        }
+        Job::SaveActions { archive, actions } => {
+            let result = db(dbs, &archive)
+                .and_then(|db| db.save_actions(&actions).map_err(|e| e.to_string()));
+            result.err().and_then(failed)
+        }
+        Job::SaveCruxes { archive, cruxes } => {
+            let result =
+                db(dbs, &archive).and_then(|db| db.save_cruxes(&cruxes).map_err(|e| e.to_string()));
+            result.err().and_then(failed)
+        }
+        Job::SaveNotes { archive, notes } => {
+            let result =
+                db(dbs, &archive).and_then(|db| db.save_notes(&notes).map_err(|e| e.to_string()));
+            result.err().and_then(failed)
+        }
+        Job::SaveWatches {
+            archive,
+            watches,
+            runs,
+        } => {
+            let result = db(dbs, &archive)
+                .and_then(|db| db.save_watches(&watches, &runs).map_err(|e| e.to_string()));
             result.err().and_then(failed)
         }
         Job::Audit { archive, entries } => {

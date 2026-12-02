@@ -41,9 +41,7 @@ pub fn paint_sparkle(painter: &egui::Painter, center: Pos2, size: f32, color: Co
     star(center + vec2(size * 0.3, -size * 0.3), size * 0.14);
 }
 
-/// The rail's row height and button size (`ui::rail`'s private constants).
-const RAIL_CELL: f32 = 48.0;
-const RAIL_PLATE: f32 = 36.0;
+use super::agent::{RAIL_CELL, RAIL_PLATE};
 
 /// Where Znga's button sits: on the rail under Calls, or above Starred while
 /// the chat list is hidden (its avatars fill the space under Calls). Read
@@ -116,12 +114,13 @@ fn launcher(app: &mut App, ctx: &egui::Context) {
                 "Znga: set up your AI companion"
             };
             if response.on_hover_text(hint).clicked() {
+                super::agent_ui::leave(app);
                 super::chat_ui::launch(app);
             }
         });
 }
 
-fn time_label(at: i64) -> String {
+pub(super) fn time_label(at: i64) -> String {
     jiff::Timestamp::from_second(at)
         .map(|t| {
             t.to_zoned(jiff::tz::TimeZone::system())
@@ -131,7 +130,7 @@ fn time_label(at: i64) -> String {
         .unwrap_or_default()
 }
 
-fn card(ui: &mut Ui, palette: &crate::theme::Palette, add: impl FnOnce(&mut Ui)) {
+pub(super) fn card(ui: &mut Ui, palette: &crate::theme::Palette, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(palette.surface)
         .stroke(egui::Stroke::new(1.0, palette.outline))
@@ -154,6 +153,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         return;
     }
     launcher(app, ctx);
+    super::agent_ui::rail_buttons(app, ctx);
+    super::agent_ui::show(app, ctx);
 }
 
 /// Settings › Znga: the engine and everything Znga does, what it

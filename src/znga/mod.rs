@@ -21,7 +21,12 @@
 //!   (`specs/znga-advanced.md`)
 //! - [`hooks`]: the bridge to [`crate::app::App`]
 //! - [`ui`]: the Znga panel and its rail button
+//! - [`agent`], [`actions`], [`agent_ui`]: Watches, Actions and Knowledge
+//!   (`specs/znga-agent.md`)
 
+pub mod actions;
+pub mod agent;
+pub mod agent_ui;
 pub mod answer;
 pub mod archive_ask;
 pub mod calendar;
@@ -36,6 +41,11 @@ pub mod gcal;
 pub mod hooks;
 pub mod invite;
 pub mod keys;
+pub mod knowledge;
+pub mod links;
+pub mod links_ui;
+pub mod media;
+pub mod media_ui;
 pub mod memory;
 pub mod privacy;
 pub mod proactive;
@@ -54,6 +64,7 @@ pub mod triage;
 pub mod ui;
 pub mod update;
 pub mod voice;
+pub mod watch;
 pub mod whisper;
 
 use std::collections::{HashMap, HashSet};
@@ -405,6 +416,15 @@ pub struct Znga {
     pub forward_filter: String,
     /// Translations of others' messages (REQ-ZANS-004).
     pub translations: translate::Translations,
+    /// The person's actions and their runs (REQ-ZAGENT-002).
+    pub agent: agent_ui::Agent,
+    /// Attachments being read for the person (specs/znga-media.md).
+    pub media: media_ui::Reader,
+    /// The cruxes of links (REQ-ZMEDIA-007).
+    pub links: links_ui::Links,
+    /// A test's stand-in for fetching a page.
+    #[cfg(test)]
+    pub links_fake: fn(&str) -> Result<links::Page, String>,
 }
 
 impl Znga {
@@ -495,6 +515,11 @@ impl Znga {
             forwarding: None,
             forward_filter: String::new(),
             translations: translate::Translations::default(),
+            agent: agent_ui::Agent::default(),
+            media: media_ui::Reader::default(),
+            links: links_ui::Links::default(),
+            #[cfg(test)]
+            links_fake: links::fetch,
         }
     }
 

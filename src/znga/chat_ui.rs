@@ -128,12 +128,15 @@ pub fn row(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// Whether the Znga chat takes the conversation's place this frame.
+/// Whether the Znga chat takes the conversation's place this frame. Not
+/// under a Watches, Actions or Knowledge page (REQ-ZAGENT-001): its hover
+/// row would show through.
 pub fn showing(app: &App) -> bool {
     app.znga.chat_open
         && app.page == crate::model::Page::Chats
         && app.current_chat().is_none()
         && chat::enabled(app)
+        && super::agent_ui::showing(app).is_none()
 }
 
 /// The Znga chat, drawn where the conversation goes (REQ-ZCHAT-001, 002,
@@ -170,6 +173,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             .font(theme::regular(12.5))
                             .color(palette.secondary),
                     );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    super::agent_ui::header_menu(app, ui);
                 });
             });
         });
@@ -1424,17 +1430,28 @@ pub fn message_menu(
     message: &crate::model::Message,
 ) {
     use super::translate::inline::{self, Toggle};
+    let offered = super::transcripts::view::offered(chat_id);
+    // Read with Znga › on photos, videos and documents (REQ-ZMEDIA-001).
+    super::media_ui::read_menu(ui, chat_id, message, offered);
+    // Crux of the link (REQ-ZMEDIA-007.A1).
+    super::links_ui::crux_menu(ui, palette, chat_id, message);
     let Some(text) = super::hooks::readable_text(message) else {
+        // Run action › also on an attachment without a caption
+        // (REQ-ZMEDIA-005).
+        if super::media::readable(&message.content).is_some() {
+            super::agent_ui::run_menu(ui, chat_id, &message.id, offered, true);
+        }
         return;
     };
     // Any text message in a chat Znga may read (REQ-ZCAL-002.A4).
-    if super::transcripts::view::offered(chat_id)
-        && widgets::menu_item_enabled(ui, palette, None, "📅 Add to Google Calendar", true)
+    if offered && widgets::menu_item_enabled(ui, palette, None, "📅 Add to Google Calendar", true)
     {
         super::invite::menu::click(chat_id, &message.id);
         ui.ctx().request_repaint();
         ui.close();
     }
+    // Run action › (REQ-ZAGENT-002.A3).
+    super::agent_ui::run_menu(ui, chat_id, &message.id, offered, true);
     let Some(toggle) = inline::toggle(chat_id, &message.id, text) else {
         return;
     };
@@ -1467,23 +1484,57 @@ pub fn translate_control(
     revealed: bool,
 ) {
     use super::translate::inline::{self, Toggle};
-    let Some(text) = super::hooks::readable_text(message) else {
-        return;
-    };
-    let Some(toggle) = inline::toggle(chat_id, &message.id, text) else {
-        return;
-    };
-    let label = toggle_label(&toggle);
+    let toggle = super::hooks::readable_text(message)
+        .and_then(|text| inline::toggle(chat_id, &message.id, text));
+    let mut next = slot;
+    if let Some(toggle) = toggle {
+        let label = toggle_label(&toggle);
+        let id = egui::Id::new(("znga-translate-toggle", chat_id, message.id.as_str()));
+        let hover = "Znga translates it for you; nothing is sent to the chat";
+        if let Some((response, rect)) = pill(
+            ui, palette, id, slot, outward, bounds, revealed, "🌐", &label, hover,
+        ) {
+            if response.clicked() && toggle != Toggle::Translating {
+                inline::click(chat_id, &message.id);
+                ui.ctx().request_repaint();
+            }
+            // The crux's pill goes after it, in the same row.
+            next = slot.translate(vec2(outward.signum() * (rect.width() + 6.0), 0.0));
+        }
+        if toggle == Toggle::Translating {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+    // Crux of the link (REQ-ZMEDIA-007).
+    super::links_ui::crux_control(
+        ui, palette, chat_id, message, next, outward, bounds, revealed,
+    );
+}
+
+/// A pill beside a bubble's hover buttons: an icon and a label, placed by
+/// [`toggle_place`], shown while the bubble's buttons show. Returns its
+/// response and place when drawn.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn pill(
+    ui: &mut Ui,
+    palette: &theme::Palette,
+    id: egui::Id,
+    slot: egui::Rect,
+    outward: f32,
+    bounds: egui::Rect,
+    revealed: bool,
+    icon_text: &str,
+    label: &str,
+    hover: &str,
+) -> Option<(egui::Response, egui::Rect)> {
     let font = theme::medium(12.5);
     let galley = ui
         .painter()
-        .layout_no_wrap(label.clone(), font.clone(), palette.text);
+        .layout_no_wrap(label.to_owned(), font.clone(), palette.text);
     let size = vec2(galley.size().x + slot.height() + 10.0, slot.height());
-    let Some((rect, compact)) = toggle_place(slot, outward, bounds, size) else {
-        return;
-    };
+    let (rect, compact) = toggle_place(slot, outward, bounds, size)?;
     let height = rect.height();
-    let id = egui::Id::new(("znga-translate-toggle", chat_id, message.id.as_str()));
     // The pointer crossing from the bubble to the pill keeps it shown.
     let held = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     let pointer = ui.input(|i| i.pointer.interact_pos());
@@ -1491,7 +1542,7 @@ pub fn translate_control(
     let show = revealed || (held && over);
     ui.ctx().data_mut(|d| d.insert_temp(id, show));
     if !show {
-        return;
+        return None;
     }
     let response = ui.interact(rect, id, Sense::click());
     let hovered = response.hovered();
@@ -1516,7 +1567,7 @@ pub fn translate_control(
     ui.painter().text(
         icon.center(),
         egui::Align2::CENTER_CENTER,
-        "🌐",
+        icon_text,
         theme::regular(13.0),
         color,
     );
@@ -1529,19 +1580,8 @@ pub fn translate_control(
     }
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if compact {
-            label.as_str()
-        } else {
-            "Znga translates it for you; nothing is sent to the chat"
-        });
-    if response.clicked() && toggle != Toggle::Translating {
-        inline::click(chat_id, &message.id);
-        ui.ctx().request_repaint();
-    }
-    if toggle == Toggle::Translating {
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(200));
-    }
+        .on_hover_text(if compact { label } else { hover });
+    Some((response, rect))
 }
 
 /// Where the translate toggle goes: in the row of a bubble's hover

@@ -77,6 +77,7 @@ impl Destination {
         match self {
             Self::Chats => {
                 chats && !app.show_archived && !app.locked_folder_open() && !favourites_lit(app) // extras hook
+                    && !znga_page(app) // znga hook
             }
             Self::Calls => app.page == Page::Calls,
             Self::Starred => app.page == Page::Chats && app.show_starred,
@@ -393,9 +394,23 @@ fn destination_button(
     }
     let response = response.on_hover_text(label).tab_stop(stop);
     if response.clicked() {
+        #[cfg(feature = "znga")]
+        crate::znga::agent_ui::leave(app); // znga hook
         let actions = destination.actions(app);
         app.actions.extend(actions);
     }
+}
+
+/// znga hook: Znga's Watches, Actions and Knowledge pages are destinations
+/// too, so Chats is dark beside them (REQ-ZAGENT-001.A2).
+fn znga_page(app: &App) -> bool {
+    #[cfg(feature = "znga")]
+    return crate::znga::agent_ui::showing(app).is_some();
+    #[cfg(not(feature = "znga"))]
+    return {
+        let _ = app;
+        false
+    };
 }
 
 /// extras hook: Favourites is a destination too, so Chats is dark beside it.

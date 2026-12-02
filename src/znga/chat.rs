@@ -104,13 +104,25 @@ pub fn answer_cited(
     text: impl Into<String>,
     refs: Vec<super::answer::Ref>,
 ) {
+    answer_cited_with(app, account, text, refs, Vec::new());
+}
+
+/// [`answer_cited`] with cards, such as the notes it used
+/// (REQ-ZAGENT-006).
+pub fn answer_cited_with(
+    app: &mut App,
+    account: &str,
+    text: impl Into<String>,
+    refs: Vec<super::answer::Ref>,
+    items: Vec<Item>,
+) {
     let refs: Vec<_> = refs
         .into_iter()
         .filter(|r| chat_visible(app, account, &r.chat))
         .collect();
     let reading = reading(app) && account == active(app);
     let now = crate::util::now();
-    thread_of(app, account).post_cited(text, Vec::new(), refs, now, reading);
+    thread_of(app, account).post_cited(text, items, refs, now, reading);
 }
 
 /// A line saying what the person asked for, written as theirs.
@@ -533,6 +545,7 @@ fn ask(app: &mut App, question: String) {
             .map(|e| super::provider::Turn {
                 from_user: e.from_person,
                 text: e.text.clone(),
+                images: Vec::new(),
             })
             .collect()
     };
@@ -827,6 +840,14 @@ pub fn card_action(app: &mut App, entry: u64, index: usize, action: &str) {
                 };
                 app.znga.promises.set_state(index, state);
             }
+        }
+        // The person's click is the only way into Knowledge
+        // (REQ-ZAGENT-005.A4).
+        (Card::Save { title, text }, "save") => {
+            super::agent_ui::save_note(app, &account, title, text);
+        }
+        (Card::Note { note, .. }, "openNote") => {
+            super::agent_ui::open_note(app, &account, *note);
         }
         (Card::Drift { chat, .. }, "opener") => {
             app.znga.asked.insert(chat_key(&account, chat));

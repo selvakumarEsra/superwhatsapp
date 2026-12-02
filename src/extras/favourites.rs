@@ -68,6 +68,8 @@ pub fn button(app: &mut App, ctx: &egui::Context, rect: egui::Rect) {
         &label,
     );
     if clicked {
+        #[cfg(feature = "znga")]
+        crate::znga::agent_ui::leave(app);
         let actions = actions(app);
         app.actions.extend(actions);
     }

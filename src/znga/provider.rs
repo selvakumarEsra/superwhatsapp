@@ -31,11 +31,28 @@ impl Effort {
     }
 }
 
+/// A picture the person asked Znga to look at (REQ-ZMEDIA-002), as JPEG
+/// or PNG bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub mime: String,
+    pub data: Vec<u8>,
+}
+
+impl Picture {
+    pub fn base64(&self) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(&self.data)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Turn {
     /// `true` for the person (the `user` role), `false` for Znga.
     pub from_user: bool,
     pub text: String,
+    /// Pictures sent before the text, only on the person's turns.
+    pub images: Vec<Picture>,
 }
 
 impl Turn {
@@ -43,6 +60,7 @@ impl Turn {
         Self {
             from_user: true,
             text: text.into(),
+            images: Vec::new(),
         }
     }
 
@@ -50,8 +68,72 @@ impl Turn {
         Self {
             from_user: false,
             text: text.into(),
+            images: Vec::new(),
         }
     }
+
+    /// The person's turn with pictures.
+    pub fn seeing(text: impl Into<String>, images: Vec<Picture>) -> Self {
+        Self {
+            images,
+            ..Self::user(text)
+        }
+    }
+}
+
+/// Whether the engine can be shown pictures (REQ-ZMEDIA-002). Claude,
+/// Claude Code, Gemini and OpenAI-compatible services take them; a local
+/// Ollama model only when it is one of the families that see.
+pub fn sees_images(engine: Engine, model: &str) -> bool {
+    const SEEING: [&str; 14] = [
+        "llava",
+        "bakllava",
+        "vision",
+        "moondream",
+        "minicpm-v",
+        "gemma3",
+        "gemma4",
+        "qwen2.5vl",
+        "qwen2.5-vl",
+        "qwen3-vl",
+        "llama4",
+        "mistral-small3",
+        "granite3.2-vision",
+        "-vl",
+    ];
+    match engine {
+        Engine::Claude | Engine::ClaudeCode | Engine::Gemini | Engine::OpenAi => true,
+        Engine::Local => {
+            let model = model.to_lowercase();
+            SEEING.iter().any(|family| model.contains(family))
+        }
+    }
+}
+
+impl Prompt {
+    /// Whether any turn carries a picture.
+    pub fn has_images(&self) -> bool {
+        self.turns.iter().any(|turn| !turn.images.is_empty())
+    }
+}
+
+/// A turn's content for the Claude API: plain text, or the pictures
+/// followed by the text.
+fn claude_content(turn: &Turn) -> Value {
+    if turn.images.is_empty() {
+        return json!(turn.text);
+    }
+    let mut blocks: Vec<Value> = turn
+        .images
+        .iter()
+        .map(|picture| {
+            json!({"type": "image", "source": {
+                "type": "base64", "media_type": picture.mime, "data": picture.base64(),
+            }})
+        })
+        .collect();
+    blocks.push(json!({"type": "text", "text": turn.text}));
+    Value::Array(blocks)
 }
 
 /// What to ask: engine-neutral.
@@ -108,7 +190,7 @@ pub fn build_request(target: &Target, prompt: &Prompt) -> HttpRequest {
                 "max_tokens": prompt.max_tokens,
                 "system": prompt.system,
                 "messages": prompt.turns.iter()
-                    .map(|turn| json!({"role": role(turn), "content": turn.text}))
+                    .map(|turn| json!({"role": role(turn), "content": claude_content(turn)}))
                     .collect::<Vec<_>>(),
                 "output_config": {"effort": prompt.effort.as_str()},
             });
@@ -137,7 +219,10 @@ pub fn build_request(target: &Target, prompt: &Prompt) -> HttpRequest {
                 "systemInstruction": {"parts": [{"text": prompt.system}]},
                 "contents": prompt.turns.iter().map(|turn| json!({
                     "role": if turn.from_user { "user" } else { "model" },
-                    "parts": [{"text": turn.text}],
+                    "parts": turn.images.iter()
+                        .map(|p| json!({"inline_data": {"mime_type": p.mime, "data": p.base64()}}))
+                        .chain(std::iter::once(json!({"text": turn.text})))
+                        .collect::<Vec<_>>(),
                 })).collect::<Vec<_>>(),
                 "generationConfig": {"maxOutputTokens": prompt.max_tokens},
             }),
@@ -153,7 +238,7 @@ pub fn build_request(target: &Target, prompt: &Prompt) -> HttpRequest {
                 body: json!({
                     "model": target.model,
                     "max_completion_tokens": prompt.max_tokens,
-                    "messages": chat_messages(prompt),
+                    "messages": chat_messages(prompt, false),
                 }),
             }
         }
@@ -163,20 +248,39 @@ pub fn build_request(target: &Target, prompt: &Prompt) -> HttpRequest {
             body: json!({
                 "model": target.model,
                 "stream": false,
-                "messages": chat_messages(prompt),
+                "messages": chat_messages(prompt, true),
             }),
         },
     }
 }
 
-fn chat_messages(prompt: &Prompt) -> Vec<Value> {
+/// The chat messages of an OpenAI-compatible request, or of Ollama's
+/// `/api/chat` when `ollama`: their pictures go in different places.
+fn chat_messages(prompt: &Prompt, ollama: bool) -> Vec<Value> {
     std::iter::once(json!({"role": "system", "content": prompt.system}))
-        .chain(
-            prompt
-                .turns
-                .iter()
-                .map(|turn| json!({"role": role(turn), "content": turn.text})),
-        )
+        .chain(prompt.turns.iter().map(|turn| {
+            if turn.images.is_empty() {
+                json!({"role": role(turn), "content": turn.text})
+            } else if ollama {
+                json!({
+                    "role": role(turn),
+                    "content": turn.text,
+                    "images": turn.images.iter().map(Picture::base64).collect::<Vec<_>>(),
+                })
+            } else {
+                let mut parts: Vec<Value> = turn
+                    .images
+                    .iter()
+                    .map(|p| {
+                        json!({"type": "image_url", "image_url": {
+                            "url": format!("data:{};base64,{}", p.mime, p.base64()),
+                        }})
+                    })
+                    .collect();
+                parts.push(json!({"type": "text", "text": turn.text}));
+                json!({"role": role(turn), "content": parts})
+            }
+        }))
         .collect()
 }
 
@@ -291,6 +395,46 @@ pub fn claude_code_input(prompt: &Prompt) -> String {
     out
 }
 
+/// The CLI's arguments for a prompt with pictures: the same turn, read as
+/// one stream-json message so the pictures reach it (REQ-ZMEDIA-002).
+pub fn claude_code_seeing_args(model: &str, system: &str) -> Vec<String> {
+    let mut args = claude_code_args(model, system);
+    if let Some(at) = args.iter().position(|arg| arg == "json") {
+        args[at] = "stream-json".into();
+    }
+    args.splice(
+        1..1,
+        ["--input-format", "stream-json", "--verbose"].map(str::to_owned),
+    );
+    args
+}
+
+/// A prompt with pictures as the one stream-json line the CLI reads.
+pub fn claude_code_seeing_input(prompt: &Prompt) -> String {
+    let mut content: Vec<Value> = prompt
+        .turns
+        .iter()
+        .flat_map(|turn| &turn.images)
+        .map(|picture| {
+            json!({"type": "image", "source": {
+                "type": "base64", "media_type": picture.mime, "data": picture.base64(),
+            }})
+        })
+        .collect();
+    content.push(json!({"type": "text", "text": claude_code_input(prompt)}));
+    let line = json!({"type": "user", "message": {"role": "user", "content": content}});
+    format!("{line}\n")
+}
+
+/// The result line of the CLI's stream-json output.
+pub fn claude_code_result_line(stdout: &str) -> &str {
+    stdout
+        .lines()
+        .rev()
+        .find(|line| line.contains("\"type\":\"result\""))
+        .unwrap_or("")
+}
+
 /// The reply in the CLI's `--output-format json` result.
 pub fn parse_claude_code(stdout: &str) -> Result<String, String> {
     let value: Value = serde_json::from_str(stdout.trim())
@@ -381,8 +525,20 @@ fn run_claude_code(target: &Target, prompt: &Prompt) -> Result<String, String> {
     )?;
     std::fs::create_dir_all(&target.workdir)
         .map_err(|_| "Znga's working folder could not be made.".to_owned())?;
+    let seeing = prompt.has_images();
+    let (args, input) = if seeing {
+        (
+            claude_code_seeing_args(&target.model, &prompt.system),
+            claude_code_seeing_input(prompt),
+        )
+    } else {
+        (
+            claude_code_args(&target.model, &prompt.system),
+            claude_code_input(prompt),
+        )
+    };
     let mut child = Command::new(&program)
-        .args(claude_code_args(&target.model, &prompt.system))
+        .args(args)
         .current_dir(&target.workdir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -391,13 +547,18 @@ fn run_claude_code(target: &Target, prompt: &Prompt) -> Result<String, String> {
         .map_err(|_| "Claude Code could not be started.".to_owned())?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin
-            .write_all(claude_code_input(prompt).as_bytes())
+            .write_all(input.as_bytes())
             .map_err(|_| "Claude Code did not take the prompt.".to_owned())?;
     }
     let output = child
         .wait_with_output()
         .map_err(|_| "Claude Code stopped unexpectedly.".to_owned())?;
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = if seeing {
+        claude_code_result_line(&stdout).to_owned()
+    } else {
+        stdout.into_owned()
+    };
     match parse_claude_code(&stdout) {
         Ok(text) => Ok(text),
         Err(error) if stdout.trim().is_empty() => {
@@ -929,5 +1090,61 @@ mod tests {
             ),
             StreamItem::Error(_)
         ));
+    }
+
+    /// REQ-ZMEDIA-002.A1: each engine gets the picture where its API
+    /// expects it, before the text.
+    #[test]
+    fn pictures_reach_every_engine_that_sees() {
+        let picture = Picture {
+            mime: "image/jpeg".into(),
+            data: vec![1, 2, 3],
+        };
+        let prompt = Prompt {
+            system: "s".into(),
+            turns: vec![Turn::seeing("What is this?", vec![picture.clone()])],
+            max_tokens: 10,
+            effort: Effort::Low,
+        };
+        let b64 = picture.base64();
+        let body = |engine| build_request(&target(engine), &prompt).body;
+        let claude = body(Engine::Claude);
+        assert_eq!(claude["messages"][0]["content"][0]["source"]["data"], b64);
+        assert_eq!(claude["messages"][0]["content"][1]["text"], "What is this?");
+        let gemini = body(Engine::Gemini);
+        assert_eq!(
+            gemini["contents"][0]["parts"][0]["inline_data"]["data"],
+            b64
+        );
+        let openai = body(Engine::OpenAi);
+        assert_eq!(
+            openai["messages"][1]["content"][0]["image_url"]["url"],
+            format!("data:image/jpeg;base64,{b64}")
+        );
+        let ollama = body(Engine::Local);
+        assert_eq!(ollama["messages"][1]["images"][0], b64);
+        assert_eq!(ollama["messages"][1]["content"], "What is this?");
+        // Claude Code reads it as one stream-json message.
+        let args = claude_code_seeing_args("m", "s");
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--input-format", "stream-json"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--output-format", "stream-json"])
+        );
+        assert!(args.contains(&"--tools".to_owned()));
+        let line: Value = serde_json::from_str(claude_code_seeing_input(&prompt).trim()).unwrap();
+        assert_eq!(line["message"]["content"][0]["source"]["data"], b64);
+        let out = "{\"type\":\"system\"}\n{\"type\":\"result\",\"result\":\"A cat\",\"is_error\":false}\n";
+        assert_eq!(
+            parse_claude_code(claude_code_result_line(out)).unwrap(),
+            "A cat"
+        );
+        // Which engines see.
+        assert!(sees_images(Engine::Claude, "claude-opus-5-5"));
+        assert!(sees_images(Engine::Local, "qwen2.5vl:7b"));
+        assert!(!sees_images(Engine::Local, "llama3.1:8b"));
     }
 }

@@ -10,8 +10,17 @@ use crate::ui::rail::{Destination, destination_id};
 const RAIL_CELL: f32 = 48.0;
 const RAIL_PLATE: f32 = 36.0;
 const ICON: f32 = 20.0;
-/// Rail cells Znga's button takes before ours.
-const BEFORE: f32 = if cfg!(feature = "znga") { 1.0 } else { 0.0 };
+/// Rail cells Znga takes before ours: its button, and its Watches,
+/// Actions and Knowledge while it is on (REQ-ZAGENT-001).
+fn before(app: &App) -> f32 {
+    #[cfg(feature = "znga")]
+    return crate::znga::agent::cells(app.znga.config.enabled) as f32;
+    #[cfg(not(feature = "znga"))]
+    return {
+        let _ = app;
+        0.0
+    };
+}
 
 pub enum Glyph {
     Icon(crate::theme::Icon),
@@ -19,12 +28,12 @@ pub enum Glyph {
 }
 
 /// Where the `n`th extras button goes, if the rail has room for it.
-fn slot(ctx: &egui::Context, list_hidden: bool, n: usize) -> Option<Rect> {
+fn slot(ctx: &egui::Context, before: f32, list_hidden: bool, n: usize) -> Option<Rect> {
     let calls = ctx.read_response(destination_id(Destination::Calls))?.rect;
     let starred = ctx
         .read_response(destination_id(Destination::Starred))?
         .rect;
-    let step = RAIL_CELL * (1.0 + BEFORE + n as f32);
+    let step = RAIL_CELL * (before + n as f32);
     let center = if list_hidden {
         starred.center() - vec2(0.0, step)
     } else {
@@ -117,10 +126,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let hidden = !app.sidebar_visible;
-    if let Some(rect) = slot(ctx, hidden, 0) {
+    let before = 1.0 + before(app);
+    if let Some(rect) = slot(ctx, before, hidden, 0) {
         super::favourites::button(app, ctx, rect);
     }
-    if let Some(rect) = slot(ctx, hidden, 1) {
+    if let Some(rect) = slot(ctx, before, hidden, 1) {
         let lit = app.extras.insights.open;
         let badge = 0;
         if rail_button(

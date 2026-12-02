@@ -41,6 +41,16 @@ implementations:
   - src/znga/agent_ui.rs:rail_buttons
   - src/znga/agent_ui.rs:show
   - src/znga/agent.rs:Page
+  - src/znga/agent.rs:Pages
+  - src/znga/agent.rs:slot
+  - src/znga/agent_ui.rs:header_menu
+  - src/znga/agent_ui.rs:leave
+  - src/ui/rail.rs:znga_page
+
+verifies:
+  - src/znga/agent.rs:req_zagent_001_a1
+  - src/znga/agent.rs:req_zagent_001_a2
+  - src/znga/agent.rs:req_zagent_001_a4
 
 ## Acceptance
 <!-- id: REQ-ZAGENT-001.A1 -->
@@ -83,6 +93,20 @@ implementations:
   - src/znga/agent_ui.rs:actions_page
   - src/znga/chat_ui.rs:message_menu
   - src/znga/store.rs:Db.save_actions
+  - src/znga/actions.rs:Action.validate
+  - src/znga/actions.rs:failure_notice
+  - src/znga/actions.rs:menu_entries
+  - src/znga/agent_ui.rs:run_menu
+  - src/znga/agent_ui.rs:drive
+  - src/znga/agent_ui.rs:Agent.save
+
+verifies:
+  - src/znga/actions.rs:req_zagent_002_a1
+  - src/znga/actions.rs:req_zagent_002_a2
+  - src/znga/actions.rs:req_zagent_002_a3
+  - src/znga/actions.rs:req_zagent_002_a4
+  - src/znga/actions.rs:req_zagent_002_a5
+  - src/znga/agent_ui.rs:a_new_action_never_takes_a_duplicates_id
 
 ## Acceptance
 <!-- id: REQ-ZAGENT-002.A1 -->
@@ -90,7 +114,7 @@ implementations:
 <!-- id: REQ-ZAGENT-002.A2 -->
 - Testing an action shows each step's result and creates no draft, message, note, card or notification.
 <!-- id: REQ-ZAGENT-002.A3 -->
-- **Run action ›** appears in the menu of text messages in chats Znga may read, lists the saved actions, and runs the chosen one on that message.
+- **Run action ›** appears in the menu of text messages, and of photos, videos and documents (REQ-ZMEDIA-005), in chats Znga may read. It lists the saved actions and runs the chosen one on that message.
 <!-- id: REQ-ZAGENT-002.A4 -->
 - Actions survive a restart, kept in the encrypted `znga.db`.
 <!-- id: REQ-ZAGENT-002.A5 -->
@@ -117,6 +141,19 @@ implementations:
   - src/znga/hooks.rs:observe_incoming
   - src/znga/agent_ui.rs:watches_page
   - src/znga/store.rs:Db.save_watches
+  - src/znga/watch.rs:Watches.start
+  - src/znga/agent_ui.rs:watch_incoming
+  - src/znga/agent_ui.rs:ask_engine
+  - src/znga/agent_ui.rs:start_watch_run
+
+verifies:
+  - src/znga/watch.rs:req_zagent_003_a1
+  - src/znga/watch.rs:req_zagent_003_a2
+  - src/znga/watch.rs:req_zagent_003_a3
+  - src/znga/watch.rs:req_zagent_003_a4
+  - src/znga/watch.rs:req_zagent_003_a5
+  - src/znga/watch.rs:req_zagent_003_a6
+  - src/znga/agent_ui.rs:a_description_runs_the_action_only_when_the_engine_says_yes
 
 ## Acceptance
 <!-- id: REQ-ZAGENT-003.A1 -->
@@ -150,7 +187,15 @@ implementations:
   - src/znga/sentinel.rs:Action
   - src/znga/sentinel.rs:check
   - src/znga/actions.rs:run
-  - src/znga/chat.rs:watch_result
+  - src/znga/agent_ui.rs:apply
+  - src/znga/agent_ui.rs:log_run
+  - src/znga/agent_ui.rs:Source.origin
+
+verifies:
+  - src/znga/agent_ui.rs:req_zagent_004_a1
+  - src/znga/agent_ui.rs:req_zagent_004_a2
+  - src/znga/agent_ui.rs:req_zagent_004_a3
+  - src/znga/agent_ui.rs:req_zagent_004_a4
 
 ## Acceptance
 <!-- id: REQ-ZAGENT-004.A1 -->
@@ -182,6 +227,15 @@ implementations:
   - src/znga/knowledge.rs:search
   - src/znga/agent_ui.rs:knowledge_page
   - src/znga/store.rs:Db.save_notes
+  - src/znga/knowledge.rs:import_bytes
+  - src/znga/agent_ui.rs:save_note
+  - src/znga/thread.rs:Card
+
+verifies:
+  - src/znga/knowledge.rs:req_zagent_005_a1
+  - src/znga/knowledge.rs:req_zagent_005_a2
+  - src/znga/knowledge.rs:req_zagent_005_a3
+  - src/znga/agent_ui.rs:req_zagent_005_a4
 
 ## Acceptance
 <!-- id: REQ-ZAGENT-005.A1 -->
@@ -205,6 +259,16 @@ implementations:
   - src/znga/prompt.rs:with_knowledge
   - src/znga/hooks.rs:answer
   - src/znga/actions.rs:run
+  - src/znga/hooks.rs:request_draft_with
+  - src/znga/agent_ui.rs:notes_for
+  - src/znga/agent_ui.rs:note_cards
+  - src/znga/agent_ui.rs:open_note
+
+verifies:
+  - src/znga/agent_ui.rs:req_zagent_006_a1
+  - src/znga/knowledge.rs:req_zagent_006_a2
+  - src/znga/actions.rs:req_zagent_006_a3
+  - src/znga/knowledge.rs:req_zagent_006_a4
 
 ## Acceptance
 <!-- id: REQ-ZAGENT-006.A1 -->

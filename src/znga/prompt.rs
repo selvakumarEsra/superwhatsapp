@@ -160,7 +160,16 @@ fn twin_system(twin: &Twin) -> String {
     system
 }
 
-fn conversation(lines: &[Line]) -> String {
+/// Adds the person's matching notes to a prompt, at most 4,000
+/// characters; nothing when none match (REQ-ZAGENT-006).
+pub fn with_knowledge(prompt: &mut Prompt, excerpts: &[super::knowledge::Excerpt], cite: bool) {
+    if let Some(block) = super::knowledge::block(excerpts, cite) {
+        prompt.system.push_str("\n\n");
+        prompt.system.push_str(&block);
+    }
+}
+
+pub(super) fn conversation(lines: &[Line]) -> String {
     let mut out = String::from("<messages>\n");
     for line in lines
         .iter()

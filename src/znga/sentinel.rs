@@ -104,6 +104,33 @@ pub enum Action<'a> {
     Invite {
         guests: usize,
     },
+    /// Run an action the person built (REQ-ZAGENT-002), by hand or from a
+    /// watch (REQ-ZAGENT-004). Logged by its name and steps only, never
+    /// the message or the result.
+    Run {
+        name: &'a str,
+        steps: &'a str,
+        watch: Option<&'a str>,
+    },
+    /// Write an action's result to the person's own chat
+    /// (REQ-ZAGENT-004). Never to another chat.
+    NoteToOwnChat {
+        chat: &'a str,
+        own_chat: Option<&'a str>,
+    },
+    /// Read a photo, video or document the person asked about
+    /// (REQ-ZMEDIA-006). Logged by its kind only, never its file name or
+    /// what it holds. `hidden` is a locked or excluded chat.
+    ReadAttachment {
+        kind: &'a str,
+        hidden: bool,
+    },
+    /// Fetch a link's page for its crux (REQ-ZMEDIA-008). Logged by its
+    /// site only. `hidden` is a locked or excluded chat.
+    FetchLink {
+        site: &'a str,
+        hidden: bool,
+    },
 }
 
 impl Action<'_> {
@@ -135,6 +162,24 @@ impl Action<'_> {
             }
             Action::FindPlan { .. } => "look for a plan".into(),
             Action::Invite { guests } => format!("calendar invite to {guests} people"),
+            Action::Run {
+                name,
+                steps,
+                watch: Some(watch),
+            } => format!("watch ‘{watch}’ runs ‘{name}’: {steps}"),
+            Action::Run { name, steps, .. } => format!("run ‘{name}’: {steps}"),
+            Action::NoteToOwnChat { chat, own_chat } if *own_chat == Some(*chat) => {
+                "action note to your own chat".into()
+            }
+            Action::NoteToOwnChat { .. } => "action note to another chat".into(),
+            Action::ReadAttachment { kind, hidden: true } => {
+                format!("read a {kind} in a locked or excluded chat")
+            }
+            Action::ReadAttachment { kind, .. } => format!("read a {kind}"),
+            Action::FetchLink { hidden: true, .. } => {
+                "fetch a link in a locked or excluded chat".into()
+            }
+            Action::FetchLink { site, .. } => format!("fetch a page from {site}"),
         }
     }
 }
@@ -222,6 +267,36 @@ pub fn check(action: &Action, origin: Origin) -> Verdict {
         Action::Invite { .. } => match origin {
             Origin::Person => Verdict::allow("you pressed Send invites"),
             _ => Verdict::refuse("only you can send calendar invites"),
+        },
+        // The person built the action; a watch only decides when it runs,
+        // and its steps never reach anyone else (REQ-ZAGENT-004).
+        Action::Run { watch: None, .. } => match origin {
+            Origin::Person => Verdict::allow("you ran it"),
+            _ => Verdict::refuse("only you run actions by hand"),
+        },
+        Action::Run { watch: Some(_), .. } => match origin {
+            Origin::Person | Origin::OthersText => Verdict::allow("a watch you set up"),
+            _ => Verdict::refuse("actions run only from a watch or your click"),
+        },
+        Action::NoteToOwnChat { chat, own_chat } => {
+            if *own_chat == Some(*chat) {
+                Verdict::allow("your own chat only")
+            } else {
+                Verdict::refuse("Znga only sends to your own chat")
+            }
+        }
+        Action::ReadAttachment { hidden: true, .. } | Action::FetchLink { hidden: true, .. } => {
+            Verdict::refuse("Znga never reads locked or excluded chats")
+        }
+        // Nothing reads an attachment or fetches a link by itself, not
+        // even a watch (REQ-ZMEDIA-006.A1, REQ-ZMEDIA-008.A4).
+        Action::ReadAttachment { .. } => match origin {
+            Origin::Person => Verdict::allow("you asked for it"),
+            _ => Verdict::refuse("attachments are read only when you ask"),
+        },
+        Action::FetchLink { .. } => match origin {
+            Origin::Person => Verdict::allow("you asked for it"),
+            _ => Verdict::refuse("links are fetched only when you ask"),
         },
         Action::Read { hidden: false }
         | Action::SearchArchive
@@ -504,5 +579,55 @@ mod tests {
         assert!(check(&cloud, Origin::Person).allowed);
         assert!(!check(&hidden, Origin::Person).allowed);
         assert!(!check(&hidden, Origin::OthersText).allowed);
+    }
+
+    /// REQ-ZMEDIA-006.A1
+    #[test]
+    fn req_zmedia_006_a1() {
+        let read = Action::ReadAttachment {
+            kind: "photo",
+            hidden: false,
+        };
+        assert!(check(&read, Origin::Person).allowed);
+        for origin in [Origin::OthersText, Origin::Schedule, Origin::OwnChat] {
+            assert!(!check(&read, origin).allowed, "{origin:?}");
+        }
+        let hidden = Action::ReadAttachment {
+            kind: "photo",
+            hidden: true,
+        };
+        assert!(!check(&hidden, Origin::Person).allowed);
+        // Each refusal is logged.
+        let mut audit = Audit::default();
+        assert!(!audit.check(&hidden, Origin::Person, 1));
+        assert!(!audit.check(&read, Origin::Schedule, 2));
+        let refused: Vec<_> = audit.entries().filter(|e| !e.allowed).collect();
+        assert_eq!(refused.len(), 2);
+    }
+
+    /// REQ-ZMEDIA-006.A2
+    #[test]
+    fn req_zmedia_006_a2() {
+        for kind in ["photo", "video", "document"] {
+            let label = Action::ReadAttachment {
+                kind,
+                hidden: false,
+            }
+            .label();
+            assert_eq!(label, format!("read a {kind}"));
+        }
+    }
+
+    /// REQ-ZMEDIA-008.A4
+    #[test]
+    fn req_zmedia_008_a4() {
+        let fetch = Action::FetchLink {
+            site: "example.com",
+            hidden: false,
+        };
+        assert!(check(&fetch, Origin::Person).allowed);
+        assert!(!check(&fetch, Origin::OthersText).allowed);
+        assert!(!check(&fetch, Origin::Schedule).allowed);
+        assert_eq!(fetch.label(), "fetch a page from example.com");
     }
 }
